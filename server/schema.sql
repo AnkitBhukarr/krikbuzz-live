@@ -20,3 +20,14 @@ CREATE TABLE IF NOT EXISTS balls (
 
 INSERT INTO matches (id, name) VALUES ('demo', 'Shimla Snowcaps v Kochi Kingfishers')
 ON CONFLICT (id) DO NOTHING;
+
+-- Fans and admins. Emails are stored in lower case, so one address can't sign up twice by
+-- changing its capitals. Only a slow, salted hash of each password is kept (passwords.ts).
+CREATE TABLE IF NOT EXISTS users (
+  id            integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email         text NOT NULL UNIQUE,
+  name          text NOT NULL,
+  password_hash text NOT NULL,
+  role          text NOT NULL DEFAULT 'fan' CHECK (role IN ('fan', 'admin')),
+  created_at    timestamptz NOT NULL DEFAULT now()
+);

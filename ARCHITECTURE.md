@@ -71,6 +71,14 @@ If Postgres can't be reached when the server starts, the server waits and tries 
 
 With a `DATABASE_URL` the server uses normal Postgres. Without one it uses PGlite, which is Postgres compiled to run inside Node, so the tests and a new laptop need no setup. The SQL is the same for both.
 
+## Sign-in and roles
+
+- **Passwords** are never stored. We keep a scrypt hash with a random salt (`server/passwords.ts`). scrypt is slow and needs 32 MiB per try on purpose, so a stolen database is very slow to crack. It runs on Node's thread pool, so the ball feed never waits for it.
+- **Tokens** are JWTs signed with HMAC-SHA256 and the server's `AUTH_SECRET` (`server/tokens.ts`). The token carries the user's id, name and role, and the signature stops anyone changing them. Checking a token needs no database, so every server can check tokens by itself. The cost: a token can't be withdrawn before it expires after 7 days.
+- **Roles** are checked on the server, from the signed token: `requireUser` turns away requests without a valid token (401), and `requireAdmin` turns away fans (403). Sign-up only ever makes fans. The one admin account comes from the `ADMIN_EMAIL` and `ADMIN_PASSWORD` settings when the server starts.
+- **Guessing** is slowed in three ways: the hash is slow, 10 wrong passwords lock that account for up to 15 minutes, and an unknown email is checked against a decoy hash so it takes as long as a wrong password. Nobody can learn which emails have accounts by timing the answers.
+- **Admins bowling balls**: `POST /api/matches/:id/simulate` bowls balls straight away. It goes through the same code as the timer, one bowling at a time, so the two can never take the same seq. The timer then waits a full interval after the admin's last ball. It can only add balls, so the demo match stays live whatever an admin does.
+
 ## What breaks first at 100,000 fans
 
 **Sending each ball.** One process sends each ball to its fans one after another. On a laptop, 2,000 fans all had each ball within 0.23 seconds of it being bowled, and that time grows with the number of fans. So one process should meet the one-second target up to somewhere near 8,000 fans. At 100,000 it would still be sending one ball when the next was due, and that many open connections need several gigabytes of memory. The fix is several hub processes behind the load balancer, each looking after a share of the fans. One simulator bowls, and Redis passes every ball to all the hubs, which is G1 in the brief.

@@ -26,6 +26,8 @@ export class Simulator {
   readonly #options: SimulatorOptions;
   readonly #stopping = new AbortController();
   #running: Promise<void> | undefined;
+  /** The bowling in progress, if any. The next one starts when it ends. */
+  #turn: Promise<unknown> = Promise.resolve();
 
   constructor(options: SimulatorOptions) {
     this.#options = options;
@@ -40,15 +42,33 @@ export class Simulator {
     await this.#running;
   }
 
+  /**
+   * Bowl `count` balls straight away, for an admin. They are saved and sent like every other
+   * ball, so fans, replays and scores can't tell them apart. Returns the balls bowled.
+   */
+  bowlNow(count: number): Promise<Ball[]> {
+    return this.#oneAtATime(async () => {
+      const bowled: Ball[] = [];
+      for (let i = 0; i < count && !this.#stopping.signal.aborted; i += 1) {
+        bowled.push(...(await this.#bowl()));
+      }
+      return bowled;
+    });
+  }
+
   async #run(): Promise<void> {
     let failing = false;
     while (true) {
       // After a failure, wait at least RETRY_MS, so a broken database isn't asked flat out.
       const wait = failing ? Math.max(this.#untilNextBall(), RETRY_MS) : this.#untilNextBall();
+      const lastBefore = this.#options.match.last?.seq;
       const carryOn = await this.#wait(wait);
       if (!carryOn) return;
       try {
-        await this.#bowl();
+        await this.#oneAtATime(async () => {
+          // If an admin bowled while we waited, the next ball is due an interval after theirs.
+          if (this.#options.match.last?.seq === lastBefore) await this.#bowl();
+        });
         failing = false;
       } catch (error) {
         // Fans are only sent saved balls, so nobody has seen this one and it's safe to try again.
@@ -56,6 +76,16 @@ export class Simulator {
         failing = true;
       }
     }
+  }
+
+  /**
+   * The next ball is worked out from the last one, so two bowlings at once would both pick
+   * the same seq. Each bowling waits until the one before it has finished.
+   */
+  #oneAtATime<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.#turn.then(work);
+    this.#turn = result.catch(() => {}); // a failed bowling must not stop the next one
+    return result;
   }
 
   /** Sleep, then say whether to carry on. Stopping the server ends the sleep early. */
@@ -76,7 +106,8 @@ export class Simulator {
     return Math.min(Math.max(ms, 0), intervalMs); // never longer, even if a clock was wrong
   }
 
-  async #bowl(): Promise<void> {
+  /** Bowl one ball. Returns the balls that were added: usually that one. */
+  async #bowl(): Promise<Ball[]> {
     const { match, store, onBall } = this.#options;
     const ball = this.#nextBall();
     const saved = await store.insert(ball);
@@ -94,6 +125,7 @@ export class Simulator {
       // Anything left behind goes with the next match's clean-up.
       await store.deleteBefore(match.id, firstKept).catch((error) => console.error('Could not delete old balls:', error));
     }
+    return newBalls;
   }
 
   #nextBall(): Ball {

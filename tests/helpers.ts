@@ -2,6 +2,7 @@
 // seconds, so each test file opens one and empties it between tests. Everything a test
 // opens is closed when the test ends, even if it fails.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { after, beforeEach, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
@@ -15,8 +16,11 @@ after(() => db.close());
 
 export type Server = Awaited<ReturnType<typeof startServer>>;
 
+/** The admin account every test server creates. */
+export const ADMIN = { email: 'admin@example.com', password: 'admin-password-for-tests' };
+
 export async function launch(t: TestContext, ballIntervalMs: number, database: Db = db): Promise<Server> {
-  const server = await startServer({ db: database, port: 0, ballIntervalMs });
+  const server = await startServer({ db: database, port: 0, ballIntervalMs, authSecret: 'a-secret-only-the-tests-use', admin: ADMIN });
   t.after(() => server.stop());
   return server;
 }
@@ -39,9 +43,30 @@ export async function watch(t: TestContext, server: Server, query = '', options 
   return { balls, socket };
 }
 
-export async function get(server: Server, path: string) {
-  const response = await fetch(`http://localhost:${server.port}${path}`);
+export async function get(server: Server, path: string, token?: string) {
+  const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const response = await fetch(`http://localhost:${server.port}${path}`, { headers });
   return { status: response.status, body: await response.json() };
+}
+
+export async function post(server: Server, path: string, body: unknown, token?: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`http://localhost:${server.port}${path}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  return { status: response.status, headers: response.headers, body: await response.json() };
+}
+
+/** Sign up a new fan with an email nobody else has. */
+export async function signUp(server: Server, name = 'Test Fan'): Promise<{ token: string; user: { id: number; name: string } }> {
+  const { status, body } = await post(server, '/api/auth/signup', { email: `${randomUUID()}@example.com`, password: 'a-good-password', name });
+  assert.equal(status, 201);
+  return body;
+}
+
+export async function adminToken(server: Server): Promise<string> {
+  const { status, body } = await post(server, '/api/auth/login', ADMIN);
+  assert.equal(status, 200);
+  return body.token;
 }
 
 export async function until(check: () => boolean, what: string): Promise<void> {

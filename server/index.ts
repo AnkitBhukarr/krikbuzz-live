@@ -1,10 +1,29 @@
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { MIN_PASSWORD } from './auth.ts';
 import { openDb } from './db.ts';
 import { startServer } from './startServer.ts';
 
+const production = process.env.NODE_ENV === 'production';
 const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl && process.env.NODE_ENV === 'production') {
+if (!databaseUrl && production) {
   throw new Error('DATABASE_URL must be set in production, or every deploy would lose the data');
+}
+
+// The secret that signs sign-in tokens. Without one, a random secret is made, and everyone is
+// signed out whenever the server restarts. That's fine on a laptop but not on the live site.
+let authSecret = process.env.AUTH_SECRET;
+if (!authSecret || authSecret.length < 32) {
+  if (production) throw new Error('AUTH_SECRET must be set in production, at least 32 characters long');
+  authSecret = randomBytes(32).toString('base64url');
+}
+
+const { ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NAME } = process.env;
+if (Boolean(ADMIN_EMAIL) !== Boolean(ADMIN_PASSWORD)) {
+  throw new Error('Set both ADMIN_EMAIL and ADMIN_PASSWORD, or neither');
+}
+if (ADMIN_PASSWORD && ADMIN_PASSWORD.length < MIN_PASSWORD) {
+  throw new Error(`ADMIN_PASSWORD must be at least ${MIN_PASSWORD} characters`);
 }
 
 const localData = fileURLToPath(new URL('../.data/postgres', import.meta.url));
@@ -16,6 +35,8 @@ const server = await startServer({
   // A save stuck on a dead connection is given up after a second and tried again on a new one,
   // so even then there is only one wait of about 4 seconds.
   ballIntervalMs: 2_500,
+  authSecret,
+  admin: ADMIN_EMAIL && ADMIN_PASSWORD ? { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: ADMIN_NAME } : undefined,
 });
 console.log(`Krikbuzz Live is on http://localhost:${server.port} (${databaseUrl ? 'Postgres' : 'local PGlite'})`);
 

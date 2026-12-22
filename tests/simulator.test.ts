@@ -4,7 +4,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { BallStore } from '../server/ballStore.ts';
 import { scriptFor } from '../server/matchScript.ts';
 import type { Ball } from '../shared/cricket.ts';
-import { assertNoGaps, db, get, launch, troubledDb, until, watch } from './helpers.ts';
+import { adminToken, assertNoGaps, db, get, launch, post, troubledDb, until, watch } from './helpers.ts';
 
 /** From seq 1, the balls have to be the first match's script, in order. */
 function assertFollowsScript(balls: Ball[]): void {
@@ -128,4 +128,32 @@ test('a match is cut short if a new version of the code has changed its script',
   assertNoGaps(fan.balls, 1);
   assert.deepEqual(fan.balls.slice(0, 5).map((ball) => ball.loop), [0, 1, 1, 1, 1]);
   assert.deepEqual(fan.balls[1]!.score, scriptFor(1).deliveries[0]!.score);
+});
+
+test('balls bowled by an admin and by the timer never clash', async (t) => {
+  const server = await launch(t, 5);
+  const fan = await watch(t, server, '&since=0');
+  const admin = await adminToken(server);
+  // Five requests at once, while the timer keeps bowling every 5 ms.
+  const answers = await Promise.all([1, 2, 3, 4, 5].map(() => post(server, '/api/matches/demo/simulate', { balls: 20 }, admin)));
+  assert.deepEqual(answers.map((answer) => answer.status), [200, 200, 200, 200, 200]);
+  const bowled = answers.flatMap((answer) => answer.body.balls.map((ball: Ball) => ball.seq));
+  assert.equal(new Set(bowled).size, 100, 'every admin ball has its own seq');
+
+  await until(() => fan.balls.length >= 150, '150 balls');
+  assertNoGaps(fan.balls, 1);
+  const rows = await db.query<{ seq: number }>('SELECT seq FROM balls ORDER BY seq');
+  assertNoGaps(rows as Ball[], fan.balls[0]!.seq);
+});
+
+test('after an admin bowls, the next timed ball still comes a full interval later', async (t) => {
+  const server = await launch(t, 600);
+  const admin = await adminToken(server);
+  const fan = await watch(t, server, '&since=0');
+  await until(() => fan.balls.length === 1, 'the first ball');
+
+  await post(server, '/api/matches/demo/simulate', { balls: 3 }, admin);
+  await until(() => fan.balls.length === 5, 'the next timed ball');
+  const gap = Date.parse(fan.balls[4]!.at) - Date.parse(fan.balls[3]!.at);
+  assert.ok(gap >= 590, `the timed ball came ${gap} ms after the admin's last ball`);
 });

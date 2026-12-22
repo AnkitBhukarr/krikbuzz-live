@@ -11,8 +11,8 @@ Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](A
 | Every ball stored, with correct scores, overs and run rates | Done |
 | Live feed over WebSockets, with missed balls replayed | Done |
 | Scoreboard, ball-by-ball feed and scorecard on phones and laptops | Done |
-| Sign-up, login and admin role | Next |
-| Over predictions and leaderboard | To do |
+| Sign-up, login and admin role | Done |
+| Over predictions and leaderboard | Next |
 | Fan chat with moderation | To do |
 | AI commentary and "Ask the match" | To do |
 
@@ -34,6 +34,9 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | --- | --- | --- |
 | `DATABASE_URL` | none | A Postgres database. Required when `NODE_ENV` is `production`. |
 | `PORT` | `8080` | Where the server listens |
+| `AUTH_SECRET` | random | Signs sign-in tokens. At least 32 characters. Required in production, and the same on every server, or tokens made by one server fail on another. Without it, everyone is signed out when the server restarts. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | The admin account. It is created, or updated to match, every time the server starts. Nobody can sign up as an admin. |
+| `ADMIN_NAME` | `Admin` | The admin's display name |
 
 Hosted Postgres usually needs an encrypted connection, and the `pg` library checks the database's certificate fully, even for `sslmode=require`. Some hosts, such as Aiven, DigitalOcean and Supabase, sign it with their own certificate authority, and then the connection is refused. Either set `NODE_EXTRA_CA_CERTS` to the host's CA certificate file, so the check passes, or add `?sslmode=no-verify` to the URL, which encrypts without checking. While the database can't be reached, the server logs the error and tries again every 2 seconds.
 
@@ -56,6 +59,12 @@ The load test needs the server running. It connects 50 fans for 30 seconds and c
 | `GET /api/matches/:id` | `{ "match": { "id", "name", "previousResult", "balls" } }`: every ball of the match being played now, and who won the one before |
 | `GET /api/matches/:id/balls?since=<seq>` | `{ "balls": [...] }`, every ball after `seq` |
 | `WS /ws?matchId=<id>&since=<seq>` | Every ball after `seq`, then each new one live. Leave out `since` for live balls only. |
+| `POST /api/auth/signup` `{ email, password, name }` | `201 { "token", "user": { "id", "email", "name", "role" } }`. 400 if a field is wrong (the password needs 8 to 200 characters), 409 if the email already has an account. Without a name, the start of the email is used. |
+| `POST /api/auth/login` `{ email, password }` | `200 { "token", "user" }`, or 401 for a wrong email or password. After 10 wrong passwords in 15 minutes, that account gets 429 for a while. |
+| `GET /api/auth/me` | `{ "user": { "id", "name", "role" } }` for a valid token, otherwise 401 |
+| `POST /api/matches/:id/simulate` `{ balls }` | Admins only: bowls `balls` balls now (1 to 60, default 1) and returns them as `{ "balls": [...] }`. 401 without a valid token, 403 for a fan. |
+
+Send the token as `Authorization: Bearer <token>`. A token lasts 7 days.
 
 The server keeps the current match and the one before it, so the oldest ball you can get is the first ball of the previous match.
 
@@ -104,4 +113,4 @@ The demo match has the id `demo`. A ball looks like this:
 
 ## Where AI was used
 
-This project is built with Claude Code (Claude Opus 5.5), which the contest allows. So far it has written the server, the page, the tests and these documents, following a plan I approved. AI review agents then tested the live feed for bugs, and the confirmed ones were fixed. Some of the tests came from those reviews.
+This project is built with Claude Code (Claude Opus 5.5), which the contest allows. So far it has written the server (including sign-up, login and roles), the page, the tests and these documents, following a plan I approved. AI review agents then tested the live feed for bugs, and the confirmed ones were fixed. Some of the tests came from those reviews.
