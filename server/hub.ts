@@ -17,7 +17,16 @@ interface Fan {
   /** The last ball they had when they joined. */
   since: number;
   answeredPing: boolean;
+  /** Wants chat, commentary and the leaderboard too, not only balls. */
+  extras: boolean;
 }
+
+/**
+ * Everything a page that asks for extras needs on joining: recent chat, commentary, the
+ * leaderboard. It must be ready in memory, because nothing may wait between replaying the
+ * balls and joining the room.
+ */
+export type Snapshot = (matchId: string) => object[];
 
 /** Keeps track of who is watching each match and sends them every ball. */
 export class Hub {
@@ -26,13 +35,20 @@ export class Hub {
   readonly #sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 });
   readonly #pinger: NodeJS.Timeout;
 
-  constructor(matches: Map<string, LiveMatch>) {
+  readonly #snapshot: Snapshot;
+
+  constructor(matches: Map<string, LiveMatch>, snapshot: Snapshot = () => []) {
     this.#matches = matches;
+    this.#snapshot = snapshot;
     for (const id of matches.keys()) this.#fans.set(id, new Set());
     this.#pinger = setInterval(() => this.#dropDeadConnections(), PING_EVERY_MS);
   }
 
-  /** Accept WebSocket connections on /ws?matchId=<id>&since=<seq>. */
+  /**
+   * Accept WebSocket connections on /ws?matchId=<id>&since=<seq>. A connection with only those
+   * two gets ball messages and nothing else, exactly as the brief describes. The page adds
+   * &extras=1 to get chat, commentary and the leaderboard as well.
+   */
   attach(server: Server): void {
     server.on('upgrade', (request, socket, head) => {
       socket.on('error', () => socket.destroy());
@@ -40,6 +56,7 @@ export class Hub {
       const url = URL.parse(request.url ?? '', 'http://localhost');
       const match = url?.pathname === '/ws' ? this.#matches.get(url.searchParams.get('matchId') ?? '') : undefined;
       const since = parseSince(url?.searchParams.get('since'));
+      const extras = ['1', 'true'].includes(url?.searchParams.get('extras') ?? '');
       if (!match || since === undefined) {
         const status = match ? '400 Bad Request' : '404 Not Found';
         socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, () => socket.destroy());
@@ -48,7 +65,7 @@ export class Hub {
 
       this.#sockets.handleUpgrade(request, socket, head, (ws) => {
         socket.cork(); // send the whole replay in one write, not one write per ball
-        this.#join(ws, match, since);
+        this.#join(ws, match, since, extras);
         socket.uncork();
       });
     });
@@ -59,10 +76,13 @@ export class Hub {
    * time, and nothing here waits, so no ball can be bowled between the two steps. That is
    * why nobody gets a gap or a repeat.
    */
-  #join(socket: WebSocket, match: LiveMatch, since: number | null): void {
-    const fan: Fan = { socket, since: since ?? 0, answeredPing: true };
+  #join(socket: WebSocket, match: LiveMatch, since: number | null, extras: boolean): void {
+    const fan: Fan = { socket, since: since ?? 0, answeredPing: true, extras };
     if (since !== null) {
       for (const ball of match.ballsAfter(since)) this.#send(fan, JSON.stringify(ball));
+    }
+    if (extras) {
+      for (const message of this.#snapshot(match.id)) this.#send(fan, JSON.stringify(message));
     }
     const room = this.#fans.get(match.id)!;
     room.add(fan);
@@ -77,6 +97,14 @@ export class Hub {
     for (const fan of this.#fans.get(ball.matchId) ?? []) {
       // During a deploy, a fan can come from the other server with a ball we don't have yet.
       if (ball.seq > fan.since) this.#send(fan, message);
+    }
+  }
+
+  /** Send chat, commentary or the leaderboard to the fans who asked for extras. */
+  publishExtra(matchId: string, message: object): void {
+    const text = JSON.stringify(message);
+    for (const fan of this.#fans.get(matchId) ?? []) {
+      if (fan.extras) this.#send(fan, text);
     }
   }
 

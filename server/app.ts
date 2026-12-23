@@ -4,6 +4,7 @@ import express, { type ErrorRequestHandler, type Express } from 'express';
 import { authRoutes, refuse, requireAdmin, requireUser } from './auth.ts';
 import type { LiveMatch } from './liveMatch.ts';
 import { parseSince } from './parseSince.ts';
+import { bodyOf, predictionRoutes, toInt, type Predictions } from './predictions.ts';
 import type { Simulator } from './simulator.ts';
 import type { Tokens } from './tokens.ts';
 import type { UserStore } from './users.ts';
@@ -18,14 +19,21 @@ export interface AppParts {
   simulators: Map<string, Simulator>;
   users: UserStore;
   tokens: Tokens;
+  predictions: Predictions;
   /** False once the match has stopped, so the host can restart us. */
   isHealthy: () => boolean;
+  /** How many proxies stand between visitors and us. Hosts have one. */
+  trustProxy: number;
 }
 
 /** The HTTP side of the server. */
-export function createApp({ matches, simulators, users, tokens, isHealthy }: AppParts): Express {
+export function createApp(parts: AppParts): Express {
+  const { matches, simulators, users, tokens, predictions, isHealthy } = parts;
   const app = express();
   app.disable('x-powered-by');
+  // Without this, every visitor would seem to come from the host's proxy, and the limits per
+  // network would be shared by everyone.
+  app.set('trust proxy', parts.trustProxy);
   app.use(compression());
   // Request bodies are read as JSON whatever their Content-Type says, so a client that
   // forgets the header still works. Nothing we accept is bigger than a few hundred bytes.
@@ -57,14 +65,17 @@ export function createApp({ matches, simulators, users, tokens, isHealthy }: App
     res.json({ balls: match.ballsAfter(since ?? 0) });
   });
 
+  app.use('/api/matches', predictionRoutes(matches, predictions, tokens));
+
   // Admins only. Bowls balls straight away, for example to finish an over during a demo. It
   // can only add balls, never pause or rewind the match, so the demo stays live whatever an
   // admin does.
   app.post('/api/matches/:id/simulate', requireUser(tokens), requireAdmin, async (req, res) => {
     const simulator = simulators.get(String(req.params.id));
     if (!simulator) return refuse(res, 404, 'Match not found');
-    const count = Number(req.body?.balls ?? 1);
-    if (!Number.isInteger(count) || count < 1 || count > MAX_SIMULATED_BALLS) {
+    const body = bodyOf(req.body);
+    const count = toInt(body.balls ?? body.count ?? 1);
+    if (count === null || count < 1 || count > MAX_SIMULATED_BALLS) {
       return refuse(res, 400, `balls must be a whole number from 1 to ${MAX_SIMULATED_BALLS}`);
     }
     res.json({ balls: await simulator.bowlNow(count) });
@@ -79,6 +90,11 @@ export function createApp({ matches, simulators, users, tokens, isHealthy }: App
 
   const onError: ErrorRequestHandler = (error, _req, res, next) => {
     if (res.headersSent) return next(error);
+    if (databaseDown(error)) {
+      // Not our bug and not the visitor's: the database is restarting or out of connections.
+      res.set('Retry-After', '2');
+      return refuse(res, 503, 'The database is not answering. Try again in a moment.');
+    }
     const status = typeof error?.status === 'number' && error.status < 500 ? error.status : 500;
     if (status === 500) console.error(error);
     const message =
@@ -90,4 +106,15 @@ export function createApp({ matches, simulators, users, tokens, isHealthy }: App
   app.use(onError);
 
   return app;
+}
+
+/** Errors that mean "the database can't be reached right now", from pg's codes and messages. */
+function databaseDown(error: { code?: unknown; message?: unknown } | undefined): boolean {
+  const code = String(error?.code ?? '');
+  const message = String(error?.message ?? '');
+  return (
+    code.startsWith('08') || // connection exception
+    code.startsWith('57P') || // the server is shutting down or starting
+    /Connection terminated|ECONNREFUSED|ECONNRESET|timeout exceeded when trying to connect|Query read timeout/i.test(message)
+  );
 }

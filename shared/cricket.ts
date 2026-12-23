@@ -87,6 +87,12 @@ export function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? '' : 's'}`;
 }
 
+/** Whether this ball ended its innings: all out, 20 overs bowled, or the target reached. */
+export function inningsFinished(ball: Delivery): boolean {
+  const { runs, wickets, legalBalls } = ball.score;
+  return wickets === 10 || legalBalls === OVERS_PER_INNINGS * BALLS_PER_OVER || (ball.target !== null && runs >= ball.target);
+}
+
 /** Who won, or null if this ball didn't finish the match. */
 export function matchResult(last: Delivery): string | null {
   if (last.innings === 1 || last.target === null) return null;

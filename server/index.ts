@@ -27,9 +27,13 @@ if (ADMIN_PASSWORD && ADMIN_PASSWORD.length < MIN_PASSWORD) {
 }
 
 const localData = fileURLToPath(new URL('../.data/postgres', import.meta.url));
-const db = await openDb(databaseUrl, localData);
+// Two sets of connections to one database: 2 that only the simulator uses, so the next ball
+// never waits behind other queries, and 8 for everything else. PGlite has one connection anyway.
+const db = await openDb(databaseUrl, localData, 8);
+const ballDb = databaseUrl ? await openDb(databaseUrl, localData, 2) : db;
 const server = await startServer({
   db,
+  ballDb,
   port: Number(process.env.PORT || 8080),
   // The brief asks for a ball at least every 3 seconds, so half a second is left for a slow save.
   // A save stuck on a dead connection is given up after a second and tried again on a new one,
@@ -37,6 +41,7 @@ const server = await startServer({
   ballIntervalMs: 2_500,
   authSecret,
   admin: ADMIN_EMAIL && ADMIN_PASSWORD ? { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: ADMIN_NAME } : undefined,
+  trustProxy: Number(process.env.TRUST_PROXY ?? 1),
 });
 console.log(`Krikbuzz Live is on http://localhost:${server.port} (${databaseUrl ? 'Postgres' : 'local PGlite'})`);
 
@@ -46,6 +51,7 @@ async function shutDown() {
   stopping = true;
   await server.stop();
   await db.close();
+  if (ballDb !== db) await ballDb.close();
   process.exit(0);
 }
 process.on('SIGTERM', shutDown);

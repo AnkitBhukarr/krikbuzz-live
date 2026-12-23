@@ -16,7 +16,7 @@ test('signing up returns a token and the new fan, never the password', async (t)
   assert.equal(status, 201);
   assert.equal(typeof body.token, 'string');
   assert.deepEqual(Object.keys(body.user).sort(), ['email', 'id', 'name', 'role']);
-  assert.equal(body.user.email, email);
+  assert.equal(body.user.email, email.toUpperCase(), 'the email comes back as typed, without the spaces');
   assert.equal(body.user.name, 'Asha Rao');
   assert.equal(body.user.role, 'fan');
   assert.deepEqual(await get(server, '/api/auth/me', body.token), {
@@ -66,7 +66,8 @@ test('bad sign-ups and logins are refused with 400 and a reason', async (t) => {
     {},
     { email: 'not-an-email', password: PASSWORD, name: 'A' },
     { email: newEmail(), password: 'short', name: 'A' },
-    { email: newEmail(), password: 12345678, name: 'A' },
+    { email: newEmail(), password: 12345, name: 'A' },
+    { email: newEmail(), password: true, name: 'A' },
     { email: 42, password: PASSWORD },
   ];
   for (const body of bad) {
@@ -177,4 +178,38 @@ test('the admin account comes from the server settings, and nobody can sign up a
   assert.equal((await post(server, '/api/auth/signup', { ...ADMIN, name: 'Me' })).status, 409);
   const sneaky = await post(server, '/api/auth/signup', { email: newEmail(), password: PASSWORD, name: 'X', role: 'admin' });
   assert.equal(sneaky.body.user.role, 'fan');
+});
+
+test('a password can be sent as a number, and six characters are enough', async (t) => {
+  const server = await launch(t, 60_000);
+  const email = newEmail();
+  assert.equal((await post(server, '/api/auth/signup', { email, password: 123456 })).status, 201);
+  assert.equal((await post(server, '/api/auth/login', { email, password: '123456' })).status, 200);
+  assert.equal((await post(server, '/api/auth/signup', { email: newEmail(), password: 'secret' })).status, 201);
+});
+
+test('logging in with something that is not an email is just a wrong login', async (t) => {
+  const server = await launch(t, 60_000);
+  const answer = await post(server, '/api/auth/login', { email: 'admin', password: 'whatever' });
+  assert.deepEqual([answer.status, answer.body], [401, { error: 'Wrong email or password' }]);
+});
+
+test('one network gets 50 wrong passwords in 15 minutes, whatever emails it tries', async (t) => {
+  const server = await launch(t, 60_000);
+  const from = (ip: string) => ({ 'Content-Type': 'application/json', 'X-Forwarded-For': ip });
+  const login = (ip: string, email: string) =>
+    fetch(`http://localhost:${server.port}/api/auth/login`, {
+      method: 'POST',
+      headers: from(ip),
+      body: JSON.stringify({ email, password: 'not-it' }),
+    });
+
+  const tries = await Promise.all(Array.from({ length: 50 }, () => login('203.0.113.7', newEmail())));
+  assert.deepEqual(new Set(tries.map((answer) => answer.status)), new Set([401]));
+  const blocked = await login('203.0.113.7', newEmail());
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  assert.equal((await blocked.json()).retryAfter > 0, true);
+  // Another network is not affected.
+  assert.equal((await login('198.51.100.9', newEmail())).status, 401);
 });

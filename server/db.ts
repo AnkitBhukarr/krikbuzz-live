@@ -12,15 +12,15 @@ export interface Db {
  * which is Postgres compiled to run inside Node, so the project works on a laptop
  * with nothing to install. The SQL is the same for both.
  */
-export async function openDb(url: string | undefined, localDir?: string): Promise<Db> {
+export async function openDb(url: string | undefined, localDir?: string, connections = 10): Promise<Db> {
   const schema = await readFile(new URL('./schema.sql', import.meta.url), 'utf8');
-  return url ? openPostgres(url, schema) : openPglite(localDir, schema);
+  return url ? openPostgres(url, schema, connections) : openPglite(localDir, schema);
 }
 
-async function openPostgres(url: string, schema: string): Promise<Db> {
+async function openPostgres(url: string, schema: string, connections: number): Promise<Db> {
   // Our queries take milliseconds. One that takes a second is on a dead connection, and
   // giving up on it lets the next try use a new one.
-  const pool = new pg.Pool({ connectionString: url, max: 10, connectionTimeoutMillis: 5_000, query_timeout: 1_000 });
+  const pool = new pg.Pool({ connectionString: url, max: connections, connectionTimeoutMillis: 5_000, query_timeout: 1_000 });
   // An idle connection can drop at any time. Without a listener that would crash the server.
   pool.on('error', (error) => console.error('Idle database connection failed:', error.message));
 

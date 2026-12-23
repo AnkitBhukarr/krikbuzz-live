@@ -12,8 +12,8 @@ Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](A
 | Live feed over WebSockets, with missed balls replayed | Done |
 | Scoreboard, ball-by-ball feed and scorecard on phones and laptops | Done |
 | Sign-up, login and admin role | Done |
-| Over predictions and leaderboard | Next |
-| Fan chat with moderation | To do |
+| Over predictions and leaderboard | Done |
+| Fan chat with moderation | Next |
 | AI commentary and "Ask the match" | To do |
 
 ## Run it
@@ -37,6 +37,7 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | `AUTH_SECRET` | random | Signs sign-in tokens. At least 32 characters. Required in production, and the same on every server, or tokens made by one server fail on another. Without it, everyone is signed out when the server restarts. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | The admin account. It is created, or updated to match, every time the server starts. Nobody can sign up as an admin. |
 | `ADMIN_NAME` | `Admin` | The admin's display name |
+| `TRUST_PROXY` | `1` | How many proxies stand between visitors and the server. Hosts have one. It lets the limits per network see each visitor's real address. |
 
 Hosted Postgres usually needs an encrypted connection, and the `pg` library checks the database's certificate fully, even for `sslmode=require`. Some hosts, such as Aiven, DigitalOcean and Supabase, sign it with their own certificate authority, and then the connection is refused. Either set `NODE_EXTRA_CA_CERTS` to the host's CA certificate file, so the check passes, or add `?sslmode=no-verify` to the URL, which encrypts without checking. While the database can't be reached, the server logs the error and tries again every 2 seconds.
 
@@ -58,13 +59,19 @@ The load test needs the server running. It connects 50 fans for 30 seconds and c
 | `GET /api/matches` | `{ "matches": [...] }` |
 | `GET /api/matches/:id` | `{ "match": { "id", "name", "previousResult", "balls" } }`: every ball of the match being played now, and who won the one before |
 | `GET /api/matches/:id/balls?since=<seq>` | `{ "balls": [...] }`, every ball after `seq` |
-| `WS /ws?matchId=<id>&since=<seq>` | Every ball after `seq`, then each new one live. Leave out `since` for live balls only. |
-| `POST /api/auth/signup` `{ email, password, name }` | `201 { "token", "user": { "id", "email", "name", "role" } }`. 400 if a field is wrong (the password needs 8 to 200 characters), 409 if the email already has an account. Without a name, the start of the email is used. |
-| `POST /api/auth/login` `{ email, password }` | `200 { "token", "user" }`, or 401 for a wrong email or password. After 10 wrong passwords in 15 minutes, that account gets 429 for a while. |
+| `WS /ws?matchId=<id>&since=<seq>` | Every ball after `seq`, then each new one live. Leave out `since` for live balls only. Add `&extras=1` to also get the leaderboard (`"type": "leaderboard"`) and, later, chat and commentary. Without it, every message is a ball. |
+| `POST /api/auth/signup` `{ email, password, name }` | `201 { "token", "user": { "id", "email", "name", "role" } }`. 400 if a field is wrong (the password needs 6 to 200 characters), 409 if the email already has an account in any mix of capitals. The email comes back as typed. Without a name, the start of the email is used. |
+| `POST /api/auth/login` `{ email, password }` | `200 { "token", "user" }`, or 401 for a wrong email or password. After 10 wrong passwords in 15 minutes, that account gets 429 for a while, and so does a network after 50. |
 | `GET /api/auth/me` | `{ "user": { "id", "name", "role" } }` for a valid token, otherwise 401 |
 | `POST /api/matches/:id/simulate` `{ balls }` | Admins only: bowls `balls` balls now (1 to 60, default 1) and returns them as `{ "balls": [...] }`. 401 without a valid token, 403 for a fan. |
 
-Send the token as `Authorization: Bearer <token>`. A token lasts 7 days.
+| `POST /api/matches/:id/predictions` `{ innings, over, bucket }` | `201 { "prediction": { "id", "loop", "innings", "over", "bucket", "status", "overRuns", "points", ... } }`. `bucket` is `0-5`, `6-10` or `11+`. 409 once the over has started (with `next`, the over you can predict now), and 409 for a second prediction for the same over. Needs a token. |
+| `GET /api/matches/:id/predictions` | `{ "buckets", "next", "predictions" }`: the over open for predictions, and your newest 50 if you send a token |
+| `GET /api/matches/:id/leaderboard?limit=` | `{ "leaderboard": [{ "rank", "userId", "name", "points", "predictions", "exact", "close" }], "me" }`, best first. Everyone who has predicted is on it, from their first prediction. `limit` defaults to 500. `me` is your row if you send a token. |
+
+Send the token as `Authorization: Bearer <token>`. A token lasts 7 days. Every 429 says when to try again, in a `Retry-After` header and a `retryAfter` field, in seconds.
+
+**Predictions.** `over` counts from 0, like the balls: over 0 is the first over. You can predict any over that hasn't started, of the match being played or the next one. An over locks the moment its first ball is sent to fans. After its last ball, each prediction gets 10 points for the right bucket and 3 for the bucket next to it, either side: if the over made 8 runs, both `0-5` and `11+` get 3. Runs include extras. An over that is never bowled, because the innings ended first, is marked `void` and scores nothing. The leaderboard adds up every playing of the match.
 
 The server keeps the current match and the one before it, so the oldest ball you can get is the first ball of the previous match.
 

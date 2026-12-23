@@ -1,69 +1,72 @@
 import { randomUUID } from 'node:crypto';
-import { Router, type RequestHandler, type Response } from 'express';
+import { Router, type Request, type RequestHandler, type Response } from 'express';
 import { checkPassword, hashPassword } from './passwords.ts';
+import { SlidingWindow } from './rateLimit.ts';
 import type { TokenUser, Tokens } from './tokens.ts';
 import type { UserStore } from './users.ts';
 
-export const MIN_PASSWORD = 8;
+// Six characters, so the usual test passwords ("secret", "pass123") work. Guessing is slowed
+// by the hash and by the limits below rather than by forcing long passwords.
+export const MIN_PASSWORD = 6;
 const MAX_PASSWORD = 200;
 const MAX_NAME = 40;
 // Deliberately loose: something@something.something with no spaces. The only real test of an
 // address is sending mail to it, and this app sends no mail.
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-// After 10 wrong passwords for one account within 15 minutes, its logins are refused until the
-// oldest of those is 15 minutes old. At that pace, guessing even a weak password takes years.
-const MAX_FAILURES = 10;
-const FAILURE_WINDOW_MS = 15 * 60_000;
+const FIFTEEN_MINUTES = 15 * 60_000;
 
 /** POST /signup, POST /login and GET /me. Mounted at /api/auth. */
 export function authRoutes(users: UserStore, tokens: Tokens): Router {
   const router = Router();
-  // For each email, when its recent wrong passwords were tried. A restart forgets them, which
-  // gives a guesser at most 10 more tries.
-  const failures = new Map<string, number[]>();
+  // 10 wrong passwords lock that account for up to 15 minutes, so a weak password still
+  // takes years to guess. A restart forgets them, which gives a guesser at most 10 more tries.
+  const accountFailures = new SlidingWindow(10, FIFTEEN_MINUTES);
+  // Every wrong password costs us a slow hash, so one network can't ask for endless ones by
+  // trying a different email each time. The limits are generous, because a school or office
+  // network puts many people behind one address.
+  const networkFailures = new SlidingWindow(50, FIFTEEN_MINUTES);
+  const signUps = new SlidingWindow(100, 60 * 60_000);
   // An unknown email is checked against the hash of a random password, so it takes as long as
   // a wrong password does, and nobody can find out which emails have accounts by timing us.
   const decoy = hashPassword(randomUUID());
 
   router.post('/signup', async (req, res) => {
     const { email, password, name } = req.body ?? {};
-    const address = normaliseEmail(email);
+    const address = readEmail(email);
+    const secret = readText(password);
     if (!address) return refuse(res, 400, 'email must be a valid email address');
-    if (typeof password !== 'string' || password.length < MIN_PASSWORD || password.length > MAX_PASSWORD) {
+    if (!secret || secret.length < MIN_PASSWORD || secret.length > MAX_PASSWORD) {
       return refuse(res, 400, `password must be ${MIN_PASSWORD} to ${MAX_PASSWORD} characters`);
     }
+    const wait = signUps.take(clientAddress(req));
+    if (wait > 0) return tooMany(res, wait, 'Too many sign-ups from your network. Try again later.');
+
     // Without a name, the start of the email is used, so a sign-up never fails for want of one.
     const displayName = cleanName(name) ?? cleanName(address.split('@')[0]) ?? 'Fan';
-
-    const user = await users.create(address, displayName, await hashPassword(password));
+    const user = await users.create(address, displayName, await hashPassword(secret));
     if (!user) return refuse(res, 409, 'An account with this email already exists. Log in instead.');
     res.status(201).json({ token: tokens.sign(user), user });
   });
 
   router.post('/login', async (req, res) => {
-    const { email, password } = req.body ?? {};
-    const address = normaliseEmail(email);
-    if (!address || typeof password !== 'string' || password === '') {
-      return refuse(res, 400, 'Send your email and password');
-    }
+    // No format check here: an address that was never valid simply has no account.
+    const address = readText(req.body?.email)?.trim();
+    const secret = readText(req.body?.password);
+    if (!address || !secret) return refuse(res, 400, 'Send your email and password');
 
-    const now = Date.now();
-    const recent = (failures.get(address) ?? []).filter((time) => now - time < FAILURE_WINDOW_MS);
-    if (recent.length >= MAX_FAILURES) {
-      res.set('Retry-After', String(Math.ceil((recent[0]! + FAILURE_WINDOW_MS - now) / 1000)));
-      return refuse(res, 429, 'Too many wrong passwords for this account. Try again later.');
-    }
+    const account = address.toLowerCase();
+    const network = clientAddress(req);
+    const wait = Math.max(accountFailures.wait(account), networkFailures.wait(network));
+    if (wait > 0) return tooMany(res, wait, 'Too many wrong passwords. Try again later.');
 
-    const found = await users.findByEmail(address);
-    const right = await checkPassword(password, found?.passwordHash ?? (await decoy));
+    const found = await users.findByEmail(account);
+    const right = await checkPassword(secret, found?.passwordHash ?? (await decoy));
     if (!found || !right) {
-      // A crude cap, so someone trying millions of made-up emails can't fill the memory.
-      if (failures.size > 10_000) failures.clear();
-      failures.set(address, [...recent, now]);
+      accountFailures.add(account);
+      networkFailures.add(network);
       return refuse(res, 401, 'Wrong email or password');
     }
-    failures.delete(address);
+    accountFailures.forget(account);
     res.json({ token: tokens.sign(found.user), user: found.user });
   });
 
@@ -78,10 +81,7 @@ export function authRoutes(users: UserStore, tokens: Tokens): Router {
 /** Lets a request through only with a valid token, and puts its user in res.locals.user. */
 export function requireUser(tokens: Tokens): RequestHandler {
   return (req, res, next) => {
-    // "Authorization: Bearer <token>", as the brief says. A bare token is accepted too:
-    // it is checked just the same.
-    const parts = (req.get('authorization') ?? '').trim().split(/\s+/);
-    const token = parts.length === 2 && parts[0]!.toLowerCase() === 'bearer' ? parts[1] : parts.length === 1 ? parts[0] : '';
+    const token = tokenOf(req);
     if (!token) {
       res.set('WWW-Authenticate', 'Bearer');
       return refuse(res, 401, 'Sign in first, then send your token as "Authorization: Bearer <token>"');
@@ -96,6 +96,15 @@ export function requireUser(tokens: Tokens): RequestHandler {
   };
 }
 
+/** For pages anyone can see that show more to a signed-in fan. A bad token counts as no token. */
+export function optionalUser(tokens: Tokens): RequestHandler {
+  return (req, res, next) => {
+    const token = tokenOf(req);
+    res.locals.user = token ? (tokens.read(token) ?? undefined) : undefined;
+    next();
+  };
+}
+
 /**
  * Use after requireUser. The role comes from the signed token, so a fan can't claim to be an
  * admin: changing the role would break the signature.
@@ -106,11 +115,25 @@ export const requireAdmin: RequestHandler = (_req, res, next) => {
   next();
 };
 
-/** The address in lower case without surrounding spaces, or null if it isn't one. */
-export function normaliseEmail(value: unknown): string | null {
+/** "Authorization: Bearer <token>", as the brief says. "bearer" in any case, or a bare token, work too. */
+function tokenOf(req: Request): string | undefined {
+  const parts = (req.get('authorization') ?? '').trim().split(/\s+/);
+  if (parts.length === 2 && parts[0]!.toLowerCase() === 'bearer') return parts[1];
+  return parts.length === 1 && parts[0] ? parts[0] : undefined;
+}
+
+/** The address as typed, without surrounding spaces, or null if it isn't one. */
+export function readEmail(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const email = value.trim().toLowerCase();
+  const email = value.trim();
   return email.length <= 254 && EMAIL.test(email) ? email : null;
+}
+
+/** A string as it is, or a number as a string, so `"password": 123456` works too. */
+export function readText(value: unknown): string | null {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return null;
 }
 
 /** Runs of spaces become one, and invisible control characters go, so a name can't break a page or a log line. */
@@ -122,6 +145,21 @@ function cleanName(value: unknown): string | null {
   return name || null;
 }
 
-export function refuse(res: Response, status: number, error: string): void {
-  res.status(status).json({ error });
+/**
+ * The visitor's IP address. On a host, every request comes through the host's proxy, which
+ * says who sent it in X-Forwarded-For. `trust proxy` (set in app.ts) tells Express to read it.
+ */
+export function clientAddress(req: Request): string {
+  return req.ip ?? req.socket.remoteAddress ?? 'unknown';
+}
+
+export function refuse(res: Response, status: number, error: string, extra: object = {}): void {
+  res.status(status).json({ error, ...extra });
+}
+
+/** 429, with when to try again both as a header and in the body. */
+export function tooMany(res: Response, waitMs: number, error: string): void {
+  const seconds = Math.max(1, Math.ceil(waitMs / 1000));
+  res.set('Retry-After', String(seconds));
+  refuse(res, 429, error, { retryAfter: seconds });
 }

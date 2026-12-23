@@ -11,7 +11,7 @@ import { startServer } from '../server/startServer.ts';
 import type { Ball } from '../shared/cricket.ts';
 
 export const db = await openDb(undefined);
-beforeEach(() => db.query('DELETE FROM balls'));
+beforeEach(() => db.query('TRUNCATE balls, users, predictions, chat_messages, ai_texts RESTART IDENTITY CASCADE'));
 after(() => db.close());
 
 export type Server = Awaited<ReturnType<typeof startServer>>;
