@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { BallStore } from '../server/ballStore.ts';
 import { scriptFor } from '../server/matchScript.ts';
-import { assertNoGaps, db, launch, until, watch } from './helpers.ts';
+import { assertNoGaps, db, launch, troubledDb, until, watch } from './helpers.ts';
 
 test('a returning fan gets every missed ball before the live ones', async (t) => {
   const server = await launch(t, 20);
@@ -121,4 +121,20 @@ test('stopping closes every connection within seconds, and turns away anyone sti
   await Promise.race([stopping, sleep(5_000, undefined, { ref: false })]);
   assert.ok(Date.now() - startedAt < 3_000, `stopping took ${Date.now() - startedAt} ms`);
   assert.match(answer, /^HTTP\/1.1 503/);
+});
+
+test('stopping tells fans at once, while slow follow-up work is still finishing', async (t) => {
+  // Scoring predictions runs after every ball. Here its first query takes 1.5 s.
+  const slowScoring = troubledDb(async (run, sql) => {
+    if (sql.includes('SELECT DISTINCT match_loop')) await sleep(1_500);
+    return run();
+  });
+  const server = await launch(t, 20, slowScoring);
+  const fan = await watch(t, server);
+  await until(() => fan.balls.length >= 3, 'a few balls');
+
+  const startedAt = Date.now();
+  void server.stop();
+  await once(fan.socket, 'close');
+  assert.ok(Date.now() - startedAt < 500, `the goodbye took ${Date.now() - startedAt} ms`);
 });

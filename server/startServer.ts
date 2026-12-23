@@ -139,11 +139,14 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     port: (server.address() as AddressInfo).port,
     async stop() {
       await simulator.stop();
+      // Fans are told to reconnect straight away (in a deploy, to the new server), before the
+      // follow-up work below finishes what it started. What it saves is kept; what it would
+      // still send to fans now goes nowhere.
+      hub.close();
       await predictions.stop();
       await chat.stop();
       await commentary.stop();
       await summaries.stop();
-      hub.close();
       // Requests in progress may finish, but a slow one must not hold up a deploy.
       setTimeout(() => server.closeAllConnections(), 2_000).unref();
       await new Promise((resolve) => server.close(resolve));
