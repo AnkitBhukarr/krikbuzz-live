@@ -63,7 +63,7 @@ The server runs on Railway's free plan, and the database on Supabase's free plan
 2. On Railway, add this repository as a service by pasting its address, which works for a public repository without Railway's GitHub app. Railway builds the `Dockerfile`. In the service's settings, set the health check path to `/api/health`, so a new version takes over only once it answers, and generate a public domain. The free plan runs the server in US West and can't move it.
 3. Add the variables `DATABASE_URL` (the address), `AUTH_SECRET` and `ADMIN_PASSWORD` (long random strings), `ADMIN_EMAIL`, `PGSSLMODE` (`no-verify`) and `TRUST_PROXY` (`2`). `ANTHROPIC_API_KEY` is optional. For a long random string: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-Railway doesn't watch a repository added without its app, so to deploy a new push, choose **Check for updates** under Source in the service's settings. The free plan includes $5 of use a month.
+Railway doesn't watch a repository added without its app, so to deploy a new push, choose **Check for updates** under Source in the service's settings, then **Update**. The free plan includes $5 of use a month.
 
 ## Check it
 
