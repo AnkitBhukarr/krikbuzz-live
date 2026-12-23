@@ -142,16 +142,20 @@ export function checkedSummary(answer: { headline: unknown; highlights: unknown 
   return { headline, highlights: highlights as string[] };
 }
 
+/** Overs a summary may write as a word: a bowler's one to four, and an innings' twenty. */
+const OVERS_IN_WORDS: Record<string, string> = { one: '1', two: '2', three: '3', four: '4', twenty: '20' };
+
 /**
  * Each "N overs" must be the innings' overs or a bowler's. A whole number may leave out ".0",
- * so "20 overs" is right for 20.0 and "4 overs" for 4.0, but "19 overs" is wrong for 19.2 and
- * "20 overs" for 18.2. Each one is then written as the facts write it, so the rest of the text
- * is checked against the facts alone.
+ * so "20 overs", "a 20-over total" and "twenty overs" are right for 20.0, and "4 overs" or "his
+ * four overs" for 4.0, but "19 overs" is wrong for 19.2 and "20 overs" for 18.2. Each one is
+ * then written as the facts write it, so the rest of the text is checked against the facts alone.
  */
 function oversChecked(text: string, facts: Facts): { text: string; problem: string | null } {
   const overs = [facts.overs, ...facts.topBowlers.map((line) => line.overs)];
   let problem: string | null = null;
-  const written = text.replace(/\b(\d+(?:\.\d)?)( overs?)\b/g, (phrase, number: string, word: string) => {
+  const written = text.replace(/\b(\d+(?:\.\d)?|one|two|three|four|twenty)([ -]overs?)\b/gi, (phrase, said: string, word: string) => {
+    const number = OVERS_IN_WORDS[said.toLowerCase()] ?? said;
     const value = overs.find((one) => one === number || one === `${number}.0`);
     if (!value) problem ??= `"${phrase}" is not in the facts`;
     return `${value ?? number}${word}`;

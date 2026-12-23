@@ -68,11 +68,17 @@ test('ordinary good lines pass, on every ball of each kind in all five scripts',
 
 test('a name from outside the match is caught in a comparison, even at the start of a sentence', () => {
   const { striker } = SIX;
-  for (const text of [`Kohli-esque from ${striker}!`, `Dhoni-like calm from ${striker}.`, `What a hit. Gayle-style power from ${striker}.`, `A Dhoni-style finish from ${striker}`]) {
+  for (const text of [`Kohli-esque from ${striker}!`, `Dhoni-like calm from ${striker}.`, `What a hit. Gayle-style power from ${striker}.`, `A Dhoni-style finish from ${striker}`, `Shades of Dhoni-esque calm from ${striker}.`]) {
     assert.match(problemWith(text, SIX) ?? 'accepted', /"(Kohli|Dhoni|Gayle)" is not in the facts/, text);
   }
   // Otherwise the first word of a sentence is capitalised anyway, so it isn't checked.
   assert.equal(problemWith(`That's huge from ${striker}! It's gone all the way.`, SIX), null);
+  // An everyday word in a comparison is not a name.
+  for (const ball of ALL.filter((ball) => ball.wicket?.kind === 'caught' && ball.wicket.fielder !== ball.bowler)) {
+    const facts = factsOf(ball);
+    assert.equal(problemWith(`Cat-like reflexes from ${facts.wicket!.fielder} to send back ${facts.wicket!.player}!`, facts), null);
+    assert.equal(problemWith(`Laser-like accuracy from ${facts.bowler}, and ${facts.wicket!.player} has to go.`, facts), null);
+  }
   // Summaries get the same check.
   const facts = inningsOf(0, 2);
   const plain = plainSummary(facts);
@@ -108,6 +114,12 @@ test('"their third wicket" passes when the score shows three down, and not other
     const down = ball.score.wickets;
     for (const nth of [ORDINALS[down], `${down}${SUFFIXES[down]}`]) {
       assert.equal(problemWith(`${facts.bowler} strikes, and ${facts.battingTeam} lose their ${nth} wicket at ${facts.score}.`, facts), null, `${nth} at ${facts.score}`);
+      assert.equal(problemWith(`The ${nth} wicket falls, and ${facts.battingTeam} are ${facts.score}.`, facts), null, `${nth} at ${facts.score}`);
+      assert.equal(problemWith(`${facts.battingTeam} lose their ${nth} wicket for ${facts.score.split('/')[0]}.`, facts), null, `${nth} at ${facts.score}`);
+      // The bowler's own count, which the facts don't show, even when it is the same number.
+      for (const text of [`A ${nth} wicket for ${facts.bowler}!`, `That is ${facts.bowler}'s ${nth} wicket.`, `The ${nth} wicket for ${facts.bowler}.`]) {
+        assert.match(problemWith(text, facts) ?? 'accepted', /wicket" is not something the facts can show/, text);
+      }
     }
   }
   const third = factsOf(wickets.find((ball) => ball.score.wickets === 3)!);
@@ -127,6 +139,17 @@ test('"four" and "six" are shots, and checked as numbers only before something c
   for (const text of [`${dot.bowler} has given away four runs`, `Six balls without a run for ${dot.striker}`, `${dot.striker} has hit six fours`]) {
     assert.match(problemWith(text, dot) ?? 'accepted', /the number (four|Six|six) is not in the facts/, text);
   }
+  // So are runs to win, more runs, and runs an over: this chase ball has no 4 or 6 in its facts.
+  const chase = factsOfFirst((ball) => ball.target !== null && ball.wicket === null && !['4', '6'].some((number) => numbersIn(factsOf(ball)).has(number)));
+  for (const text of [`${chase.battingTeam} need four to win now.`, `${chase.battingTeam} need six more runs.`, `${chase.battingTeam} need six an over from here.`]) {
+    assert.match(problemWith(text, chase) ?? 'accepted', /the number (four|six) is not in the facts/, text);
+  }
+  // "Out for six" is the shot on a ball hit for six, but a batter's score on a wicket ball, and so is "out for 4".
+  for (const ball of ALL.filter((ball) => ball.batRuns === 6)) {
+    assert.equal(problemWith(`${ball.striker} charges out for six over the bowler's head!`, factsOf(ball)), null);
+  }
+  assert.match(problemWith(`${CAUGHT.wicket!.player} is out for six.`, CAUGHT) ?? 'accepted', /"out for six" is a batter's score/);
+  assert.match(problemWith(`${FOUR.striker} steps out for 4.`, FOUR) ?? 'accepted', /"out for 4" is a batter's score/);
 });
 
 test('a shout in capitals passes when it is a cricket word or in the facts, and a team may be singular', () => {
@@ -135,7 +158,16 @@ test('a shout in capitals passes when it is a cricket word or in the facts, and 
   assert.equal(problemWith(`${FOUR.striker} times it beautifully, BOUNDARY!`, FOUR), null);
   assert.equal(problemWith(`${CAUGHT.wicket!.player} holes out, WHAT A CATCH by ${CAUGHT.wicket!.fielder}!`, CAUGHT), null);
   assert.equal(problemWith(`What a hit from ${SIX.striker.toUpperCase()}!`, SIX), null);
+  for (const ball of ALL.filter((ball) => ball.wicket?.kind === 'bowled')) {
+    assert.equal(problemWith(`${ball.bowler} hits the stumps, BOWLED HIM!`, factsOf(ball)), null);
+  }
+  for (const ball of ALL.filter((ball) => ball.batRuns === 6)) {
+    assert.equal(problemWith(`${ball.striker} has hit that a long way, WHAT A HIT!`, factsOf(ball)), null);
+  }
+  assert.equal(problemWith(`${CAUGHT.wicket!.player} picks out ${CAUGHT.wicket!.fielder}, THAT IS OUT!`, CAUGHT), null);
+  // A name in capitals is still a name.
   assert.match(problemWith(`${SIX.striker} goes BAZBALL on this one`, SIX) ?? 'accepted', /BAZBALL/);
+  assert.match(problemWith(`${SIX.striker} clears the rope, IT IS KOHLI ALL OVER!`, SIX) ?? 'accepted', /KOHLI/);
   // "Kingfishers" is in the facts, so "Kingfisher" is fine; a team from outside still isn't.
   const kochi = CAUGHT.bowlingTeam === 'Kochi Kingfishers' ? CAUGHT : SIX;
   assert.equal(problemWith(`The Kingfisher attack strikes as ${kochi.striker} edges it.`, kochi), null);
@@ -159,16 +191,22 @@ test("a batter's own score is refused: one ball's facts never show it", () => {
   // A team that is all out may be out for its total, but before that the total isn't a batter's score.
   const allOut = factsOfFirst((ball) => ball.score.wickets === 10);
   assert.equal(problemWith(`${allOut.battingTeam} are all out for ${allOut.score.split('/')[0]}.`, allOut), null);
-  assert.match(problemWith(`${player} falls for ${CAUGHT.score.split('/')[0]}.`, CAUGHT) ?? 'accepted', /batter's score/);
+  const runs = CAUGHT.score.split('/')[0]!;
+  for (const text of [`${player} falls for ${runs}.`, `${player} fell for ${runs}.`, `${player} departed for ${runs}.`, `${player} walked back for ${runs}.`]) {
+    assert.match(problemWith(text, CAUGHT) ?? 'accepted', /batter's score/, text);
+  }
 });
 
 test('"one" before something counted, and compound number words, are checked as numbers', () => {
   // A dot ball with no 1 anywhere in its facts.
   const dot = factsOfFirst((ball) => ball.runs === 0 && ball.wicket === null && !numbersIn(factsOf(ball)).has('1'));
   assert.match(problemWith(`${dot.bowler} gives away just one run there.`, dot) ?? 'accepted', /the number one/);
-  // Elsewhere "one" is a pronoun.
+  // Elsewhere "one" is a pronoun, and before a verb such as "runs" too.
   assert.equal(problemWith(`What a one from ${dot.bowler}, that is one of the best balls today.`, dot), null);
   assert.equal(problemWith(`${CAUGHT.wicket!.fielder} takes a stunning one-handed catch!`, CAUGHT), null);
+  for (const ball of ALL.filter((ball) => ball.batRuns === 4 && ball.extraType === null)) {
+    assert.equal(problemWith('Edged, and that one runs away to the third man boundary for four.', factsOf(ball)), null);
+  }
   // "Twenty-one" is 21, not 20.
   const twenty = factsOfFirst((ball) => numbersIn(factsOf(ball)).has('20') && !numbersIn(factsOf(ball)).has('21'));
   assert.match(problemWith(`${twenty.battingTeam} still need twenty-one.`, twenty) ?? 'accepted', /twenty-one/);
@@ -183,11 +221,36 @@ test('a summary may give the innings\' or a bowler\'s overs, "20" for 20.0, and 
   const third = (highlight: string) => ({ headline: plain.headline, highlights: [plain.highlights[0]!, plain.highlights[1]!, highlight] });
   const bowler = full.topBowlers[0]!; // 4.0 overs
   assert.notEqual(checkedSummary({ ...third(`${bowler.name} took ${bowler.wickets} for ${bowler.runs} in 4 overs.`), headline: `${full.battingTeam} made ${full.score} in 20 overs` }, full), null);
-  for (const made of [`${full.battingTeam} hit 20 sixes in the innings.`, `${bowler.name} took 4 wickets.`]) {
+  assert.notEqual(checkedSummary({ ...third(`${bowler.name} went for ${bowler.runs} in his four overs.`), headline: `A 20-over total of ${full.score} for ${full.battingTeam}` }, full), null);
+  for (const made of [`${full.battingTeam} hit 20 sixes in the innings.`, `${bowler.name} took 4 wickets.`, `${bowler.name} went for ${bowler.runs} in his three overs.`]) {
     assert.equal(checkedSummary(third(made), full), null, made);
   }
   // A chase won in 18.2 overs did not take 20.
   const chase = inningsOf(0, 2);
   assert.equal(chase.overs, '18.2');
-  assert.equal(checkedSummary({ headline: `${chase.battingTeam} got there in 20 overs`, highlights: plainSummary(chase).highlights }, chase), null);
+  for (const headline of [`${chase.battingTeam} got there in 20 overs`, `A 20-over total of ${chase.score} for ${chase.battingTeam}`]) {
+    assert.equal(checkedSummary({ headline, highlights: plainSummary(chase).highlights }, chase), null, headline);
+  }
+});
+
+test('a summary may give the score of a top batter who was out, which its facts show, and no other', () => {
+  for (let loop = 0; loop < SCRIPT_COUNT; loop += 1) {
+    for (const innings of [1, 2]) {
+      const facts = inningsOf(loop, innings);
+      const plain = plainSummary(facts);
+      const first = (highlight: string) => ({ headline: plain.headline, highlights: [highlight, plain.highlights[1]!, plain.highlights[2]!] });
+      const out = facts.topBatters.filter((line) => line.out !== 'not out');
+      for (const batter of out) {
+        const runOut = batter.out.startsWith('run out') ? [`${batter.name} was run out for ${batter.runs}.`] : [];
+        for (const made of [`${batter.name} was dismissed for ${batter.runs}.`, `${batter.name} fell for ${batter.runs}.`, ...runOut]) {
+          assert.notEqual(checkedSummary(first(made), facts), null, made);
+        }
+      }
+      // A score nobody was out for: 99, or the runs of a batter who is not out.
+      const notOut = facts.topBatters.filter((line) => line.out === 'not out' && !out.some((batter) => batter.runs === line.runs));
+      for (const made of [`${facts.topBatters[0]!.name} was dismissed for 99.`, ...notOut.map((batter) => `${batter.name} was dismissed for ${batter.runs}.`)]) {
+        assert.equal(checkedSummary(first(made), facts), null, made);
+      }
+    }
+  }
 });

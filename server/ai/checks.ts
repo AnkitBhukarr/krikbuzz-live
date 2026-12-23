@@ -35,17 +35,19 @@ const NUMBER_WORD = new RegExp(
 
 /**
  * Things that are counted. "One", "four" and "six" are numbers only just before one of these
- * ("four runs", "one ball"). Elsewhere they are a pronoun or a shot: "what a one", "goes for
- * six". Only "overs" in the plural: "six over long-on" is a shot.
+ * ("four runs", "one ball", "four more", "six to win", "six an over"). Elsewhere they are a
+ * pronoun or a shot: "what a one", "goes for six". Only "overs" in the plural: "six over
+ * long-on" is a shot. "One" counts only one thing: in "that one runs away", "runs" is a verb.
  */
-const COUNTED_THING = /^[\s-]+(balls?|overs|wickets?|runs?|fours?|six(es)?|boundar(y|ies)|extras?|wides?|(leg[\s-])?byes?|no[\s-]balls?|dots?|deliver(y|ies)|maidens?|catch(es)?)\b/i;
+const COUNTED_THING = /^[\s-]+(more|to win|an over|balls?|overs|wickets?|runs?|fours?|six(es)?|boundar(y|ies)|extras?|wides?|(leg[\s-])?byes?|no[\s-]balls?|dots?|deliver(y|ies)|maidens?|catch(es)?)\b/i;
 
 /**
- * A batter's own score, which one ball's facts never show: "out for 12", "departs for a duck",
- * "single figures". A shot is not a score: "steps out for a big hit", "gone for four".
+ * A batter's own score, which one ball's facts never show: "out for 12", "fell for 12",
+ * "departs for a duck", "single figures". A shot is not a score: "steps out for a big hit",
+ * "gone for four", and "charges out for six" on a ball hit for six.
  */
 const BATTER_SCORE = new RegExp(
-  `\\b(?:(?:a|golden|diamond|first[- ]ball) duck|single figures|(?:out|departs|dismissed|falls|walks back) for (\\d+|zero|nought|nothing|fifty|${Object.keys(NUMBER_WORDS).join('|')}))\\b`,
+  `\\b(?:(?:a|golden|diamond|first[- ]ball) duck|single figures|(?:out|depart(?:s|ed)?|dismissed|falls|fell|walk(?:s|ed)? back) for (\\d+|zero|nought|nothing|fifty|${Object.keys(NUMBER_WORDS).join('|')}))\\b`,
   'gi',
 );
 
@@ -56,10 +58,26 @@ const MILESTONES: [RegExp, string][] = [
   [/\b(five[- ]fors?|fifers?|five[- ]wicket)\b/i, 'five-for'],
 ];
 
-/** Words a commentator may shout in capitals: "SIX!", "WHAT A CATCH". */
+/**
+ * Words a commentator may shout in capitals: "SIX!", "WHAT A CATCH", "BOWLED HIM!", "THAT IS
+ * OUT". A name in capitals is not among them, so it is checked like any name.
+ */
 const SHOUTS = new Set([
   'six', 'four', 'out', 'wicket', 'boundary', 'maximum', 'bowled', 'caught', 'catch', 'what', 'big',
-  'huge', 'gone', 'dropped', 'howzat', 'wow', 'yes', 'no', 'oh', 'shot', 'beauty',
+  'huge', 'gone', 'dropped', 'howzat', 'wow', 'yes', 'no', 'oh', 'shot', 'beauty', 'him', 'hit',
+  'that', 'this', 'is', 'it', 'its', 'he', 'has', 'got', 'taken', 'plumb', 'timber', 'cleaned',
+  'clean', 'up', 'stumped', 'run', 'lbw', 'edged', 'and', 'the', 'ball', 'delivery', 'yorker',
+  'throw', 'stop', 'grab', 'strike', 'massive', 'all', 'way', 'over', 'into', 'stands', 'through',
+]);
+
+/**
+ * Everyday words a sentence may start with in a comparison: "Laser-like accuracy", "Cat-like
+ * reflexes". Any other word there is taken for a name: "Dhoni-like calm".
+ */
+const LIKENESSES = new Set([
+  'laser', 'cat', 'machine', 'robot', 'clock', 'clockwork', 'textbook', 'bullet', 'rocket', 'tiger',
+  'cheetah', 'panther', 'hawk', 'wall', 'surgeon', 'sniper', 'statue', 'lightning', 'metronome',
+  'tennis', 'golf',
 ]);
 
 /** Every number in the facts, as written: 4, 4.3, 120. Numbers inside text count too ("87/3"). */
@@ -97,6 +115,12 @@ function scoreIn(facts: object): { runs: number; wickets: number } | null {
   return parts ? { runs: Number(parts[1]), wickets: Number(parts[2]) } : null;
 }
 
+/** The scores of the batters in the facts who are out ("44"): a summary's top batters show them. */
+function outScoresIn(facts: object): Set<string> {
+  const batters = (facts as { topBatters?: { runs: number; out: string }[] }).topBatters ?? [];
+  return new Set(batters.filter((line) => line.out !== 'not out').map((line) => String(line.runs)));
+}
+
 /**
  * What is wrong with an AI text, or null if it only says what the facts support: every number
  * in it is in the facts, every capitalised word inside a sentence (a name) is in the facts, and
@@ -112,19 +136,21 @@ export function problemWith(text: string, facts: object, allowed: string[] = [])
   for (const match of said.matchAll(NUMBER_WORD)) {
     const [words, tens, unit] = match;
     const word = words.toLowerCase();
-    if (['one', 'four', 'six'].includes(word) && !COUNTED_THING.test(said.slice(match.index + words.length))) continue;
+    const thing = COUNTED_THING.exec(said.slice(match.index + words.length))?.[1];
+    if (['one', 'four', 'six'].includes(word) && (!thing || (word === 'one' && /s$/i.test(thing)))) continue;
     const value = tens ? TENS[tens.toLowerCase()]! + NUMBER_WORDS[unit!.toLowerCase()]! : NUMBER_WORDS[word]!;
     if (!numbers.has(String(value))) return `the number ${words} is not in the facts`;
   }
   // A capitalised word inside a sentence is a name, and names must come from the facts. This
   // also catches players from outside this match ("shades of Dhoni there"). The first word of
-  // a sentence is capitalised anyway, so it is checked only in a comparison ("Dhoni-like calm").
+  // a sentence is capitalised anyway, so it is checked only in a comparison ("Dhoni-like calm"),
+  // unless it is an everyday word ("Laser-like accuracy").
   // A word all in capitals is a shout ("WHAT A CATCH"): fine if it is in the facts or in SHOUTS.
   const known = wordsIn(facts);
   for (const match of text.matchAll(/\p{Lu}\p{L}+/gu)) {
     const word = match[0];
     const before = text.slice(0, match.index).trimEnd();
-    const comparison = /^-(like|esque|style)\b/i.test(text.slice(match.index + word.length));
+    const comparison = /^-(like|esque|style)\b/i.test(text.slice(match.index + word.length)) && !LIKENESSES.has(word.toLowerCase());
     if ((before === '' || /[.!?:;]$/.test(before)) && !comparison) continue;
     if (word === word.toUpperCase() && SHOUTS.has(word.toLowerCase())) continue;
     if (!inFacts(word, known)) return `"${word}" is not in the facts`;
@@ -142,13 +168,25 @@ export function problemWith(text: string, facts: object, allowed: string[] = [])
   for (const match of text.matchAll(COUNTED)) {
     const [counted, nth, thing] = match;
     const n = ORDINALS.includes(nth!.toLowerCase()) ? ORDINALS.indexOf(nth!.toLowerCase()) + 1 : parseInt(nth!, 10);
-    // "Their third wicket" is right when the score shows 3 down. "His third wicket" is a bowler's count.
-    const teamWicket = thing!.toLowerCase().startsWith('wicket') && n === score?.wickets && !/\b(his|her)\s+$/i.test(text.slice(0, match.index));
+    // "Their third wicket" and "the third wicket falls" are right when the score shows 3 down.
+    // "His third wicket", "Raj's third wicket" and "the third wicket for Raj" are a bowler's count.
+    // "Their third wicket for 85" is the team's score when it fell.
+    const teamWicket = thing!.toLowerCase().startsWith('wicket') && n === score?.wickets
+      && /\b(their|the)\s+$/i.test(text.slice(0, match.index))
+      && !/^\s+for\b(?!\s+\d)/i.test(text.slice(match.index + counted!.length));
     if (!teamWicket) return `"${counted}" is not something the facts can show`;
   }
+  const outScores = outScoresIn(facts);
+  const batRuns = (facts as { batRuns?: unknown }).batRuns;
   for (const match of text.matchAll(BATTER_SCORE)) {
+    const scored = match[1]?.toLowerCase(); // "12", "twelve" or "six", and none for "a duck"
+    // "Charges out for six" is the shot, on a ball hit for six. In digits, "out for 6" is a score.
+    if ((scored === 'four' || scored === 'six') && NUMBER_WORDS[scored] === batRuns) continue;
+    const runs = scored === undefined ? null : String(NUMBER_WORDS[scored] ?? scored);
     // "All out for 140" is the team's total, which the facts do show once all 10 are out.
-    if (score?.wickets === 10 && match[1] === String(score.runs)) continue;
+    if (score?.wickets === 10 && runs === String(score.runs)) continue;
+    // A summary shows its top batters' scores: "dismissed for 44" is right if one of them was out for 44.
+    if (runs !== null && outScores.has(runs)) continue;
     return `"${match[0]}" is a batter's score, which the facts don't show`;
   }
   for (const [pattern, name] of MILESTONES) {
