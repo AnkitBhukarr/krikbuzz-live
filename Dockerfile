@@ -1,4 +1,4 @@
-# The server image. Railway builds this from the repository; it also runs anywhere with Docker.
+# The server image. Railway builds it from the repository, and it runs anywhere with Docker.
 FROM node:24-slim
 WORKDIR /app
 

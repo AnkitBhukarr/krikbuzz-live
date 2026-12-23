@@ -2,6 +2,8 @@
 
 A live cricket match centre. A demo match is always being played: one ball every 2.5 seconds, sent to every fan the moment it's bowled. If your phone loses signal, you get every ball you missed when it comes back.
 
+Live: https://krikbuzz-live-production-2a0942db.up.railway.app
+
 Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](ARCHITECTURE.md) explains how it works and why.
 
 ## Progress
@@ -40,11 +42,12 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | `AUTH_SECRET` | random | Signs sign-in tokens. At least 32 characters. Required in production, and the same on every server, or tokens made by one server fail on another. Without it, everyone is signed out when the server restarts. |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | The admin account. It is created, or updated to match, every time the server starts. Nobody can sign up as an admin. |
 | `ADMIN_NAME` | `Admin` | The admin's display name |
-| `TRUST_PROXY` | `1` | How many proxies stand between visitors and the server. Hosts have one. It lets the limits per network see each visitor's real address. |
+| `TRUST_PROXY` | `1` | How many proxies stand between visitors and the server (Railway has 2). It lets the limits per network see each visitor's real address; set too low, they see the host's proxy instead. |
 | `ANTHROPIC_API_KEY` | none | Turns the AI on (Claude). Without it, everything still works: chat uses only our own rules, commentary and summaries are written by our code, and Ask answers the common questions. |
 | `AI_MODEL` | `claude-opus-5-5` | The Claude model to use |
 | `AI` | on | `off` turns the AI off even when a key is set |
 | `PGSSLMODE` | none | `no-verify` encrypts the database connection without checking its certificate (see below) |
+| `LOG_FORWARDED` | off | `on` logs, for each health check, what the host's proxies say about who sent it and the address the server takes from that. For finding the right `TRUST_PROXY` on a new host. |
 
 To check a new key or model, `node scripts/checkAi.ts` gives the AI each of its jobs once (a few cents) and prints what came back and whether our checks accept it.
 
@@ -54,13 +57,13 @@ Hosted Postgres usually needs an encrypted connection, and the `pg` library chec
 
 ## Put it online
 
-The server runs on Railway, and the database is on Supabase's free plan.
+The server runs on Railway's free plan, and the database on Supabase's free plan.
 
-1. On Supabase, make a project in Southeast Asia (Singapore) and keep its database password. Under Connect, copy the **Session pooler** address (the direct address is IPv6 only) and put the password in it.
-2. On Railway, make a project from this GitHub repository. It builds the `Dockerfile`, and `railway.json` makes it wait for `/api/health` before a new version takes over. In the service's settings, choose the Southeast Asia region, next to the database, and generate a public domain.
-3. Add the variables `DATABASE_URL` (the address), `AUTH_SECRET` and `ADMIN_PASSWORD` (long random strings), `ADMIN_EMAIL`, and `PGSSLMODE` (`no-verify`). `ANTHROPIC_API_KEY` is optional. For a long random string: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+1. On Supabase, make a project in Southeast Asia (Singapore) and keep its database password. Under Connect, copy the **Session pooler** address (the direct address is IPv6 only) and put the password in it. A password with characters like `@` or `#` has to be written as `%40` or `%23` in the address, so a generated one of letters and numbers is easier.
+2. On Railway, add this repository as a service by pasting its address, which works for a public repository without Railway's GitHub app. Railway builds the `Dockerfile`. In the service's settings, set the health check path to `/api/health`, so a new version takes over only once it answers, and generate a public domain. The free plan runs the server in US West and can't move it.
+3. Add the variables `DATABASE_URL` (the address), `AUTH_SECRET` and `ADMIN_PASSWORD` (long random strings), `ADMIN_EMAIL`, `PGSSLMODE` (`no-verify`) and `TRUST_PROXY` (`2`). `ANTHROPIC_API_KEY` is optional. For a long random string: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-Each push to `feat/auth` deploys again. Railway's trial gives $5 of credit for 30 days, with no card. When it ends, the server stops until the plan is upgraded.
+Railway doesn't watch a repository added without its app, so to deploy a new push, choose **Check for updates** under Source in the service's settings. The free plan includes $5 of use a month.
 
 ## Check it
 
