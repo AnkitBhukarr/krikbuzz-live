@@ -1,9 +1,12 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Ball } from '../shared/cricket.ts';
+import { AiGuard } from './ai/guard.ts';
+import type { MatchAi } from './ai/types.ts';
 import { createApp } from './app.ts';
 import { readEmail } from './auth.ts';
 import { BallStore } from './ballStore.ts';
+import { Chat } from './chat.ts';
 import type { Db } from './db.ts';
 import { Hub } from './hub.ts';
 import { hashPassword } from './passwords.ts';
@@ -27,10 +30,12 @@ interface ServerOptions {
   admin?: { email: string; password: string; name?: string };
   /** How many proxies stand between visitors and us. */
   trustProxy?: number;
+  /** The AI service, or null to run every feature on its fallback. */
+  ai?: MatchAi | null;
 }
 
 /** Wire everything together. The tests start the same server the real site runs. */
-export async function startServer({ db, ballDb = db, port, ballIntervalMs, authSecret, admin, trustProxy = 1 }: ServerOptions) {
+export async function startServer({ db, ballDb = db, port, ballIntervalMs, authSecret, admin, trustProxy = 1, ai = null }: ServerOptions) {
   const store = new BallStore(ballDb);
   const users = new UserStore(db);
   if (admin) {
@@ -45,7 +50,16 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
   // The top 10 of each match's leaderboard, ready for every page that joins.
   const leaders = new Map<string, LeaderRow[]>([[demo.id, (await predictions.leaderboard(demo.id)).slice(0, 10)]]);
 
-  const hub = new Hub(matches, (matchId) => [{ type: 'leaderboard', matchId, top: leaders.get(matchId) ?? [] }]);
+  const guard = new AiGuard(ai);
+  // Chat, commentary and the leaderboard go only to pages that asked for extras.
+  const publishExtra = (matchId: string, message: object) => hub.publishExtra(matchId, message);
+  const chat = new Chat(db, guard, publishExtra);
+  await chat.load([...matches.keys()]);
+
+  const hub: Hub = new Hub(matches, (matchId) => [
+    { type: 'leaderboard', matchId, top: leaders.get(matchId) ?? [] },
+    ...chat.recent(matchId).map((message) => ({ type: 'chat', ...message })),
+  ]);
   predictions.onLeaderboard = (matchId, top) => {
     leaders.set(matchId, top);
     hub.publishExtra(matchId, { type: 'leaderboard', matchId, top });
@@ -76,6 +90,7 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     users,
     tokens: new Tokens(authSecret),
     predictions,
+    chat,
     isHealthy,
     trustProxy,
   });
@@ -105,6 +120,7 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     async stop() {
       await simulator.stop();
       await predictions.stop();
+      await chat.stop();
       hub.close();
       // Requests in progress may finish, but a slow one must not hold up a deploy.
       setTimeout(() => server.closeAllConnections(), 2_000).unref();

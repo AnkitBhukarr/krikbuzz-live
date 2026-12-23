@@ -13,8 +13,8 @@ Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](A
 | Scoreboard, ball-by-ball feed and scorecard on phones and laptops | Done |
 | Sign-up, login and admin role | Done |
 | Over predictions and leaderboard | Done |
-| Fan chat with moderation | Next |
-| AI commentary and "Ask the match" | To do |
+| Fan chat with moderation | Done (AI moderation switches on with the AI service) |
+| AI commentary and "Ask the match" | Next |
 
 ## Run it
 
@@ -69,7 +69,12 @@ The load test needs the server running. It connects 50 fans for 30 seconds and c
 | `GET /api/matches/:id/predictions` | `{ "buckets", "next", "predictions" }`: the over open for predictions, and your newest 50 if you send a token |
 | `GET /api/matches/:id/leaderboard?limit=` | `{ "leaderboard": [{ "rank", "userId", "name", "points", "predictions", "exact", "close" }], "me" }`, best first. Everyone who has predicted is on it, from their first prediction. `limit` defaults to 500. `me` is your row if you send a token. |
 
+| `POST /api/matches/:id/chat` `{ text }` | `201 { "message": { "id", "matchId", "user": { "id", "name" }, "text", "createdAt" } }`. 400 for empty text or more than 280 characters, 429 after 5 messages in 10 seconds, 422 `{ "error", "category" }` when moderation blocks it. Needs a token. `message` works as another name for `text`. |
+| `GET /api/matches/:id/chat?since=<id>` | `{ "messages": [...] }`: the newest 50 after message `since`, oldest first |
+
 Send the token as `Authorization: Bearer <token>`. A token lasts 7 days. Every 429 says when to try again, in a `Retry-After` header and a `retryAfter` field, in seconds.
+
+**Chat moderation.** Our own rules come first: swear words and abuse in English and Hinglish (including spellings like "fuuuck" or "1d10t"), insults aimed at someone ("you idiot"), threats, links, phone numbers and emails. They answer instantly and work without AI. Then the AI judges what is left. If it hasn't answered within 1.5 seconds, the message is shown, and taken down again (`"type": "chat-removed"`) if the AI then blocks it. Every message counts toward the limit, blocked or not. Criticising the cricket is fine; abuse aimed at people is not.
 
 **Predictions.** `over` counts from 0, like the balls: over 0 is the first over. You can predict any over that hasn't started, of the match being played or the next one. An over locks the moment its first ball is sent to fans. After its last ball, each prediction gets 10 points for the right bucket and 3 for the bucket next to it, either side: if the over made 8 runs, both `0-5` and `11+` get 3. Runs include extras. An over that is never bowled, because the innings ended first, is marked `void` and scores nothing. The leaderboard adds up every playing of the match.
 

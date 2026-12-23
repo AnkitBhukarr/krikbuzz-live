@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { after, beforeEach, type TestContext } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { WebSocket } from 'ws';
+import type { MatchAi } from '../server/ai/types.ts';
 import { openDb, type Db } from '../server/db.ts';
 import { startServer } from '../server/startServer.ts';
 import type { Ball } from '../shared/cricket.ts';
@@ -19,8 +20,8 @@ export type Server = Awaited<ReturnType<typeof startServer>>;
 /** The admin account every test server creates. */
 export const ADMIN = { email: 'admin@example.com', password: 'admin-password-for-tests' };
 
-export async function launch(t: TestContext, ballIntervalMs: number, database: Db = db): Promise<Server> {
-  const server = await startServer({ db: database, port: 0, ballIntervalMs, authSecret: 'a-secret-only-the-tests-use', admin: ADMIN });
+export async function launch(t: TestContext, ballIntervalMs: number, database: Db = db, ai: MatchAi | null = null): Promise<Server> {
+  const server = await startServer({ db: database, port: 0, ballIntervalMs, authSecret: 'a-secret-only-the-tests-use', admin: ADMIN, ai });
   t.after(() => server.stop());
   return server;
 }

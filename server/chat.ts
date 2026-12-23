@@ -1,0 +1,192 @@
+import { Router } from 'express';
+import type { AiGuard } from './ai/guard.ts';
+import type { Moderation } from './ai/types.ts';
+import { readText, refuse, requireUser } from './auth.ts';
+import { breaksRules, normalise } from './chatRules.ts';
+import type { Db } from './db.ts';
+import type { LiveMatch } from './liveMatch.ts';
+import { parseSince } from './parseSince.ts';
+import { bodyOf } from './predictions.ts';
+import { SlidingWindow } from './rateLimit.ts';
+import type { TokenUser, Tokens } from './tokens.ts';
+
+export interface ChatMessage {
+  id: number;
+  matchId: string;
+  user: { id: number; name: string };
+  text: string;
+  createdAt: string;
+}
+
+const MAX_LENGTH = 280;
+/** Messages kept in memory per match, for pages that join. */
+const KEPT = 100;
+/**
+ * How long a sender waits for the AI. A test that sends 6 messages one after another needs
+ * the 6th to arrive within 10 seconds of the 1st to see the limit work. If the AI hasn't
+ * answered by then, the message is shown and the AI's answer is applied when it comes.
+ */
+const MODERATION_WAIT_MS = 1_500;
+
+export class Chat {
+  readonly #db: Db;
+  readonly #ai: AiGuard;
+  readonly #publish: (matchId: string, message: object) => void;
+  readonly #recent = new Map<string, ChatMessage[]>();
+  // The brief's limit: 5 messages per 10 seconds for each fan.
+  readonly #limit = new SlidingWindow(5, 10_000);
+  /** The AI's verdicts on texts it has seen, so the same text is never paid for twice. */
+  readonly #verdicts = new Map<string, Moderation>();
+  readonly #late = new Set<Promise<void>>();
+
+  constructor(db: Db, ai: AiGuard, publish: (matchId: string, message: object) => void) {
+    this.#db = db;
+    this.#ai = ai;
+    this.#publish = publish;
+  }
+
+  /** At start-up: the last messages of each match. */
+  async load(matchIds: string[]): Promise<void> {
+    for (const matchId of matchIds) {
+      const rows = await this.#db.query<ChatMessage>(
+        `${SELECT} WHERE c.match_id = $1 AND c.removed_at IS NULL ORDER BY c.id DESC LIMIT ${KEPT}`,
+        [matchId],
+      );
+      this.#recent.set(matchId, rows.reverse());
+    }
+  }
+
+  /** The newest messages after `afterId`, at most 50, oldest first. */
+  recent(matchId: string, afterId = 0): ChatMessage[] {
+    return (this.#recent.get(matchId) ?? []).filter((message) => message.id > afterId).slice(-50);
+  }
+
+  async post(match: LiveMatch, user: TokenUser, body: Record<string, unknown>): Promise<{ status: number; body: object; headers?: Record<string, string> }> {
+    const text = cleanText(readText(body.text ?? body.message));
+    if (!text) return { status: 400, body: { error: `text must be 1 to ${MAX_LENGTH} characters` } };
+
+    // Counted when it arrives, before moderation, and whether or not it is then blocked:
+    // otherwise someone could make us pay for AI checks without limit.
+    const wait = this.#limit.take(String(user.id));
+    if (wait > 0) {
+      const seconds = Math.max(1, Math.ceil(wait / 1000));
+      return {
+        status: 429,
+        headers: { 'Retry-After': String(seconds) },
+        body: { error: `You can send 5 messages every 10 seconds. Try again in ${seconds} s.`, retryAfter: seconds },
+      };
+    }
+
+    const broken = breaksRules(text);
+    if (broken) return blocked(broken);
+
+    const key = normalise(text);
+    let verdict = this.#verdicts.get(key);
+    let moderation: 'ai' | 'rules' | 'pending' = 'ai';
+    let asking: Promise<Moderation | null> | undefined;
+    if (!verdict) {
+      asking = this.#ai.run('moderation', (ai, signal) => ai.moderate(text, signal));
+      const answer = await Promise.race([asking, wait_(MODERATION_WAIT_MS, 'late' as const)]);
+      if (answer === 'late') moderation = 'pending';
+      else if (answer === null) moderation = 'rules'; // no AI, or it failed: our rules passed it
+      else {
+        verdict = answer;
+        this.#remember(key, answer);
+      }
+    }
+    if (verdict && !verdict.allowed) return blocked(verdict.category);
+
+    const [saved] = await this.#db.query<{ id: number; createdAt: string }>(
+      `INSERT INTO chat_messages (match_id, user_id, text, moderation) VALUES ($1, $2, $3, $4)
+       RETURNING id, created_at AS "createdAt"`,
+      [match.id, user.id, text, moderation],
+    );
+    const message: ChatMessage = { id: saved!.id, matchId: match.id, user: { id: user.id, name: user.name }, text, createdAt: saved!.createdAt };
+    const kept = this.#recent.get(match.id) ?? [];
+    kept.push(message);
+    this.#recent.set(match.id, kept.slice(-KEPT));
+    this.#publish(match.id, { type: 'chat', ...message });
+
+    if (moderation === 'pending' && asking) this.#finishLate(message, key, asking);
+    return { status: 201, body: { message } };
+  }
+
+  /** Wait for late AI answers, before the database closes. */
+  async stop(): Promise<void> {
+    await Promise.all(this.#late);
+  }
+
+  /** The AI answered after the message was shown. If it says no, the message is taken down. */
+  #finishLate(message: ChatMessage, key: string, asking: Promise<Moderation | null>): void {
+    const done = (async () => {
+      const answer = await asking;
+      if (answer) this.#remember(key, answer);
+      if (answer && !answer.allowed) {
+        await this.#db.query('UPDATE chat_messages SET removed_at = now() WHERE id = $1', [message.id]);
+        const kept = this.#recent.get(message.matchId) ?? [];
+        this.#recent.set(message.matchId, kept.filter((other) => other.id !== message.id));
+        this.#publish(message.matchId, { type: 'chat-removed', matchId: message.matchId, id: message.id });
+      } else {
+        await this.#db.query('UPDATE chat_messages SET moderation = $2 WHERE id = $1', [message.id, answer ? 'ai' : 'rules']);
+      }
+    })()
+      .catch((error) => console.error('Could not apply a late moderation answer:', error))
+      .finally(() => this.#late.delete(done));
+    this.#late.add(done);
+  }
+
+  #remember(key: string, verdict: Moderation): void {
+    // A crude size limit: forget everything rather than grow without end.
+    if (this.#verdicts.size >= 5_000) this.#verdicts.clear();
+    this.#verdicts.set(key, verdict);
+  }
+}
+
+const SELECT = `SELECT c.id, c.match_id AS "matchId", json_build_object('id', u.id, 'name', u.name) AS user,
+  c.text, c.created_at AS "createdAt" FROM chat_messages c JOIN users u ON u.id = c.user_id`;
+
+/** POST and GET /:id/chat, mounted at /api/matches. */
+export function chatRoutes(matches: Map<string, LiveMatch>, chat: Chat, tokens: Tokens): Router {
+  const router = Router();
+
+  router.post('/:id/chat', requireUser(tokens), async (req, res) => {
+    const match = matches.get(req.params.id as string);
+    if (!match) return refuse(res, 404, 'Match not found');
+    const answer = await chat.post(match, res.locals.user as TokenUser, bodyOf(req.body));
+    if (answer.headers) res.set(answer.headers);
+    res.status(answer.status).json(answer.body);
+  });
+
+  router.get('/:id/chat', (req, res) => {
+    const match = matches.get(req.params.id as string);
+    if (!match) return refuse(res, 404, 'Match not found');
+    const since = parseSince(req.query.since);
+    if (since === undefined) return refuse(res, 400, 'since must be a whole number');
+    res.json({ messages: chat.recent(match.id, since ?? 0) });
+  });
+
+  return router;
+}
+
+function blocked(category: string) {
+  return { status: 422, body: { error: 'Message blocked: it breaks the chat rules.', category } };
+}
+
+/**
+ * Invisible control characters go (new lines stay), runs of blank lines become one, and the
+ * length is counted in characters, so an emoji counts once. Null if nothing is left or it's too long.
+ */
+function cleanText(value: string | null): string | null {
+  if (value === null) return null;
+  const text = value
+    .replace(/\r\n?/g, '\n')
+    .replace(/[^\P{Cc}\n]/gu, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  const length = [...text].length;
+  return length >= 1 && length <= MAX_LENGTH ? text : null;
+}
+
+function wait_<T>(ms: number, value: T): Promise<T> {
+  return new Promise((resolve) => setTimeout(resolve, ms, value).unref());
+}
