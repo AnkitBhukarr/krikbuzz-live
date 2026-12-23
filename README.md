@@ -17,6 +17,7 @@ Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](A
 | AI commentary and "Ask the match" | Done (the AI parts switch on with the AI service) |
 | AI innings summary (good to have) | Done |
 | Page: sign-in, predictions, leaderboard, chat, Ask (with voice), commentary under each ball | Done |
+| Installs like an app and opens offline with the last scorecard (bonus) | Done |
 
 ## Run it
 
@@ -88,6 +89,8 @@ Send the token as `Authorization: Bearer <token>`. A token lasts 7 days. Every 4
 **Innings summaries.** When an innings ends, the AI writes a headline and three highlights from that innings' scorecard, with the same checks (it may say "fifty" only if someone made 50). Otherwise our code writes them.
 
 **Ask the match.** Common questions (the top scorer, the score, wickets, who is batting, the chase, who won the last match) are matched by patterns and answered without AI. For any other question, the AI only picks which kind of question it is, from a fixed list, and which player or team it names. Our code checks the name against the match's players, then writes the answer from the scorecard, so every number in an answer comes from the stored balls. A question that fits no kind, or names someone not in this match, gets a fixed refusal.
+
+**Voice and offline.** The Ask box also takes spoken questions, in browsers that can turn speech into text (Chrome, Edge, Safari). The browser may send the audio to its maker's speech service to do that. The page can be installed like an app and opens with no connection: a service worker (`web/public/sw.js`) keeps the page itself, and the page keeps its own copy of the match, saved every 10 seconds, which it shows with the time it was saved until the connection is back.
 
 **Predictions.** `over` counts from 0, like the balls: over 0 is the first over. You can predict any over that hasn't started, of the match being played or the next one. An over locks the moment its first ball is sent to fans. After its last ball, each prediction gets 10 points for the right bucket and 3 for the bucket next to it, either side: if the over made 8 runs, both `0-5` and `11+` get 3. Runs include extras. An over that is never bowled, because the innings ended first, is marked `void` and scores nothing. The leaderboard adds up every playing of the match.
 

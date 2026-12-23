@@ -135,6 +135,10 @@ A page that adds `&extras=1` to the WebSocket address also gets the leaderboard,
 
 **Not the database, for the match.** Fans never read balls from Postgres. It gets one ball write every 2.5 seconds, however many fans there are. Predictions, chat messages and sign-ups do write to it, through 8 connections kept apart from the 2 the simulator uses, so a burst of fans can't hold up the next ball.
 
+## Offline
+
+The page is a Progressive Web App. A service worker (`web/public/sw.js`) keeps the page itself, its scripts, styles and icons, so it opens with no connection. It never keeps API answers: the page keeps its own copy of the match in `localStorage`, at most every 10 seconds (`web/src/savedMatch.ts`). When the server can't be reached, the page shows that copy with the time it was saved, and keeps trying. Once the match loads again, the copy is replaced by a fresh load rather than patched from the socket, because it may be hours old.
+
 ## Other choices
 
 - **No innings break.** The brief asks for a ball at least every 3 seconds, so the next innings and the next match start straight away.

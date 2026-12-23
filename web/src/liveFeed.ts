@@ -8,13 +8,24 @@ export interface FeedState {
   /** Every ball of the match being played now, oldest first. */
   balls: Ball[];
   previousResult: string | null;
+  /** Set when the server can't be reached and the balls are the copy this page saved, at that time. */
+  savedAt: number | null;
 }
 
-export const STARTING: FeedState = { phase: 'loading', connection: 'connecting', balls: [], previousResult: null };
+export const STARTING: FeedState = { phase: 'loading', connection: 'connecting', balls: [], previousResult: null, savedAt: null };
 
 /** A ball is due every 2.5 seconds, so silence this long means the connection is dead. */
 const SILENCE_LIMIT_MS = 8_000;
 const MAX_RETRY_MS = 10_000;
+/** How often the page saves its copy of the match, for when there is no connection. */
+const SAVE_EVERY_MS = 10_000;
+
+/** The match as this page last saw it. */
+export interface SavedMatch {
+  balls: Ball[];
+  previousResult: string | null;
+  savedAt: number;
+}
 
 /**
  * Follows one match. It loads the balls so far, then listens for new ones. After a
@@ -24,6 +35,8 @@ export interface FeedOptions {
   /** Also receive chat, commentary, the leaderboard and summaries. */
   extras?: boolean;
   onExtra?: (message: { type: string }) => void;
+  /** Where to keep a copy of the match, to show when the server can't be reached. */
+  store?: { read(matchId: string): SavedMatch | null; write(matchId: string, match: SavedMatch): void };
 }
 
 export class LiveFeed {
@@ -35,6 +48,7 @@ export class LiveFeed {
   #attempts = 0;
   #failures = 0;
   #lastHeardAt = 0;
+  #lastSavedAt = 0;
   #retryTimer: number | undefined;
   #watchdog: number | undefined;
   #stopped = false;
@@ -76,11 +90,16 @@ export class LiveFeed {
       if (!response.ok) throw new Error(`The server answered ${response.status}`);
       const { match } = (await response.json()) as { match: Pick<FeedState, 'balls' | 'previousResult'> };
       if (!isLatest()) return;
-      this.#update({ phase: 'ready', balls: match.balls, previousResult: match.previousResult });
+      this.#update({ phase: 'ready', balls: match.balls, previousResult: match.previousResult, savedAt: null });
+      this.#save();
       this.#openSocket();
     } catch {
       if (!isLatest()) return;
-      if (this.#state.phase !== 'ready') this.#update({ phase: 'error' });
+      if (this.#state.phase !== 'ready') {
+        // No server: show the match as this page last saw it, if it kept a copy.
+        const saved = this.#options.store?.read(this.#matchId);
+        this.#update(saved ? { phase: 'ready', ...saved } : { phase: 'error' });
+      }
       this.#retryLater();
     }
   }
@@ -137,6 +156,16 @@ export class LiveFeed {
     } else {
       this.#update({ connection: 'live', balls: [...balls, ball] });
     }
+    this.#save();
+  }
+
+  /** Keep a copy of the match for when the server can't be reached, at most every 10 seconds. */
+  #save(): void {
+    const now = Date.now();
+    if (!this.#options.store || now - this.#lastSavedAt < SAVE_EVERY_MS) return;
+    this.#lastSavedAt = now;
+    const { balls, previousResult } = this.#state;
+    this.#options.store.write(this.#matchId, { balls, previousResult, savedAt: now });
   }
 
   #retryLater(): void {
@@ -149,7 +178,8 @@ export class LiveFeed {
 
   #reconnect(): void {
     // Some networks block WebSockets. Loading the match again at least keeps the score moving.
-    if (this.#state.phase === 'ready' && this.#failures <= 3) this.#openSocket();
+    // A saved copy is always replaced by a fresh load: it may be from long ago.
+    if (this.#state.phase === 'ready' && this.#state.savedAt === null && this.#failures <= 3) this.#openSocket();
     else void this.#load();
   }
 

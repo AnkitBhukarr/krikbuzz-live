@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { scriptFor } from '../server/matchScript.ts';
 import { matchResult, type Ball } from '../shared/cricket.ts';
-import { LiveFeed, type FeedState } from '../web/src/liveFeed.ts';
+import { LiveFeed, type FeedOptions, type FeedState, type SavedMatch } from '../web/src/liveFeed.ts';
 
 /** The ball with this seq, when every match is played in turn from seq 1. */
 function ballAt(seq: number): Ball {
@@ -38,7 +38,7 @@ class PretendSocket {
   }
 }
 
-function openPage(t: TestContext, balls: Ball[], mode: 'up' | 'down' | 'hold' = 'up') {
+function openPage(t: TestContext, balls: Ball[], mode: 'up' | 'down' | 'hold' = 'up', options: FeedOptions = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: Date.parse('2026-12-01T00:00:00Z') });
   const page = {
     state: null as unknown as FeedState,
@@ -74,7 +74,7 @@ function openPage(t: TestContext, balls: Ball[], mode: 'up' | 'down' | 'hold' = 
     },
   });
 
-  const feed = new LiveFeed('demo', (state) => (page.state = state));
+  const feed = new LiveFeed('demo', (state) => (page.state = state), options);
   feed.start();
   t.after(() => {
     feed.stop();
@@ -199,4 +199,48 @@ test('a slow answer to an older request is never shown', async (t) => {
   await settle();
   assert.deepEqual(page.seqs(), [1, 2, 3, 4, 5]);
   assert.equal(page.socket, socket);
+});
+
+/** A pretend localStorage for the page's copy of the match. */
+function pretendStore(kept?: SavedMatch) {
+  const copies = new Map<string, SavedMatch>(kept ? [['demo', kept]] : []);
+  return {
+    copies,
+    read: (matchId: string) => structuredClone(copies.get(matchId) ?? null),
+    write: (matchId: string, match: SavedMatch) => void copies.set(matchId, structuredClone(match)),
+  };
+}
+
+test('keeps a copy of the match as it goes, at most every 10 seconds', async (t) => {
+  const store = pretendStore();
+  const { page } = openPage(t, range(1, 3), 'up', { store });
+  await settle();
+  const keptSeqs = () => store.copies.get('demo')!.balls.map((ball) => ball.seq);
+  assert.deepEqual(keptSeqs(), [1, 2, 3], 'saved as soon as it loads');
+
+  page.socket.send(ballAt(4));
+  assert.deepEqual(keptSeqs(), [1, 2, 3], 'not again so soon');
+  t.mock.timers.tick(10_000);
+  page.socket.send(ballAt(5));
+  assert.deepEqual(keptSeqs(), [1, 2, 3, 4, 5]);
+  assert.equal(store.copies.get('demo')!.savedAt, Date.now());
+});
+
+test('with no server, the page shows the copy it kept, until a fresh load replaces it', async (t) => {
+  t.mock.method(Math, 'random', () => 1);
+  const savedAt = Date.parse('2026-11-30T18:00:00Z');
+  const store = pretendStore({ balls: range(1, 3), previousResult: null, savedAt });
+  const { page } = openPage(t, range(1, 6), 'down', { store });
+  await settle();
+  assert.equal(page.state.phase, 'ready', 'the scorecard, not the error');
+  assert.deepEqual(page.seqs(), [1, 2, 3]);
+  assert.equal(page.state.savedAt, savedAt);
+
+  // The server is back. A copy may be from long ago, so the match is loaded afresh, not patched.
+  page.server.mode = 'up';
+  t.mock.timers.tick(500);
+  await settle();
+  assert.deepEqual(page.seqs(), [1, 2, 3, 4, 5, 6]);
+  assert.equal(page.state.savedAt, null);
+  assert.equal(page.socket.url, 'wss://example.test/ws?matchId=demo&since=6');
 });

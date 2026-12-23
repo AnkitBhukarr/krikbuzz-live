@@ -29,7 +29,7 @@ const CONNECTION_TEXT: Record<Connection, string> = {
 };
 
 export function App() {
-  const { phase, connection, balls, previousResult, extras, addExtra, retry } = useLiveFeed('demo');
+  const { phase, connection, balls, previousResult, savedAt, extras, addExtra, retry } = useLiveFeed('demo');
   const { session, setSession } = useSession();
   const innings = useMemo(() => buildScorecard(balls), [balls]);
   const [tab, setTab] = useState<TabId>('balls');
@@ -109,6 +109,12 @@ export function App() {
               Try now
             </button>
           </section>
+        )}
+        {phase === 'ready' && savedAt !== null && (
+          <p className="offline-note" role="status">
+            You're offline. This is the match as it was at {new Date(savedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })},
+            saved on this device. It updates by itself when the connection is back.
+          </p>
         )}
         {phase === 'ready' && balls.length === 0 && (
           <section className="notice">

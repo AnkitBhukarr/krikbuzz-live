@@ -133,6 +133,7 @@ tbody small { display: block; font-size: 0.8125rem; color: var(--ink-soft); }
 
 /* Loading and errors */
 .notice { padding: 3rem 1.5rem; max-width: 32rem; margin: 0 auto; }
+.offline-note { padding: 0.6rem 1rem; background: var(--six); color: var(--ink); font-size: 0.9375rem; }
 .notice h2 { font-size: 1.75rem; margin-bottom: 0.5rem; }
 .notice button {
   margin-top: 1.25rem; min-height: 3rem; padding: 0 1.5rem; border: 0; border-radius: 4px;
