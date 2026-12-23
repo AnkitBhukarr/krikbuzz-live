@@ -292,4 +292,9 @@ test('limits per network count a whole IPv6 home network as one', () => {
   assert.equal(networkOf('2001:0db8:85a3:0001::9'), '2001:db8:85a3:1::/64');
   assert.equal(networkOf('2001:db8::1'), '2001:db8:0:0::/64');
   assert.equal(networkOf('fe80::1%eth0'), 'fe80:0:0:0::/64');
+  assert.equal(networkOf('2a0b::1234:1:0:0:1'), '2a0b:0:0:1234::/64', '"::" can stand for zeros inside the first 64 bits');
+  assert.equal(networkOf('2a0b:0:0:1234::1'), '2a0b:0:0:1234::/64');
+  // Some hosts' proxies add the port, which changes with every connection.
+  assert.equal(networkOf('203.0.113.7:54321'), '203.0.113.7');
+  assert.equal(networkOf('[2001:db8::1]:443'), '2001:db8:0:0::/64');
 });

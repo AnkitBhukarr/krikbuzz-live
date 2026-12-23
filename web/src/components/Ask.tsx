@@ -12,6 +12,7 @@ interface Recognition {
   onerror: () => void;
   onend: () => void;
   start(): void;
+  abort(): void;
 }
 type RecognitionClass = new () => Recognition;
 const speech = globalThis as unknown as { SpeechRecognition?: RecognitionClass; webkitSpeechRecognition?: RecognitionClass };
@@ -27,11 +28,16 @@ export function Ask({ session }: { session: Session | null }) {
   // could be out of date.
   const busyNow = useRef(false);
   const [listening, setListening] = useState(false);
+  // The microphone, while it listens. A question typed or picked meanwhile stops it, and anything
+  // it hears or fails to hear after that belongs to nothing on screen.
+  const microphone = useRef<Recognition | null>(null);
 
   async function ask(asked: string) {
     const trimmed = asked.trim();
     if (!trimmed || busyNow.current) return;
     busyNow.current = true;
+    microphone.current?.abort();
+    microphone.current = null;
     setBusy(true);
     setError(null);
     const result = await call<{ answer: string; refused: boolean }>('/api/matches/demo/ask', {
@@ -51,14 +57,19 @@ export function Ask({ session }: { session: Session | null }) {
     if (!Recognizer || busy || listening) return;
     const recognizer = new Recognizer();
     recognizer.lang = 'en-IN';
+    const current = () => microphone.current === recognizer;
     recognizer.onresult = (event) => {
-      if (busyNow.current) return; // another question is being answered
+      if (!current() || busyNow.current) return;
       const said = event.results[0][0].transcript;
       setQuestion(said);
       void ask(said);
     };
-    recognizer.onerror = () => setError("We couldn't hear that. Try again, or type your question.");
-    recognizer.onend = () => setListening(false);
+    recognizer.onerror = () => current() && setError("We couldn't hear that. Try again, or type your question.");
+    recognizer.onend = () => {
+      if (current()) microphone.current = null;
+      setListening(false);
+    };
+    microphone.current = recognizer;
     setListening(true);
     recognizer.start();
   }

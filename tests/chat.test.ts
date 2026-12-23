@@ -81,6 +81,17 @@ test('our rules leave cricket talk alone', () => {
     'Fukrey wali batting',
     'Steve Harmison bowled well',
     'Benched again, sad',
+    'Bhosale bats well',
+    'chutney sandwich in the stands',
+    // "cnt" is "can't"
+    'I cnt wait for the final',
+    'cnt believe that catch',
+    // No space after a full stop, which our masks must not read as hidden letters
+    'Struggling a bit.Chahal should bowl now',
+    'Guess who.Returns to bowl',
+    'Won it.Net run rate up',
+    'Well-played, follow-on avoided, hat-trick ball next',
+    'Mr.Kohli and A.B. de Villiers',
   ]) {
     assert.equal(breaksRules(text), null, text);
   }
@@ -167,6 +178,8 @@ test('numbers that are not phone numbers are fine: times, scores, years', async 
     'Last two overs: 1 4 0 6 2 1 4 4 0 1 2 6',
     'Top scores 98 76 54 32 10',
     'Totals 150 160 170 180',
+    'RRR@10.5 now',
+    'Need 120@8.5',
   ]) {
     assert.equal(breaksRules(text), null, text);
   }
@@ -179,6 +192,17 @@ test('numbers that are not phone numbers are fine: times, scores, years', async 
     'call me 98-76-54-32-10',
     'call me +44 7911 123456',
     'call +1 415 555 2671',
+    // with other numbers next to it
+    'call me 9876543210 000',
+    'whatsapp 9876543210 100% genuine',
+    '98765 43210 100',
+    '9876543210-12',
+    '0091 98765 43210',
+    '+91 09876543210',
+    'Mob.9876543210',
+    // full-width digits
+    'call ９８７６５４３２１０',
+    'mail me at abc@gmail.com',
   ]) {
     assert.equal(breaksRules(text), 'personal_info', text);
   }
@@ -203,13 +227,27 @@ test('our rules see through stars, other masks and hidden characters', async (t)
     'f#ck you',
     'f@ck you',
     'f.ck you',
+    'f-ck you',
+    'f_ck you',
+    'f-u-c-k you',
+    'c.nt',
+    'b-tch',
+    'a--hole',
+    'fu\uFFF9ck you',
+    'motherfucker',
+    'behenchod',
+    'chutiye',
+    'maderchod',
+    'bhosadike',
+    'fu\u0441k you', // a Cyrillic "с"
+    '\uFF46\uFF55\uFF43\uFF4B you', // full-width letters
   ]) {
     assert.equal(breaksRules(text), 'harassment', text);
   }
   assert.equal(breaksRules('call me 98765\u200D43210'), 'personal_info');
   const server = await launch(t, 60_000);
   const fan = await signUp(server);
-  for (const text of ['\u200B\u200B\u200B', '\u3164\u3164', '\u2800\u2800', '\u00AD\u034F']) {
+  for (const text of ['\u200B\u200B\u200B', '\u3164\u3164', '\u2800\u2800', '\u00AD\u034F', '\uFFF9\uFFF9']) {
     assert.equal((await post(server, CHAT, { text }, fan.token)).status, 400, `${JSON.stringify(text)} shows nothing, so it is an empty message`);
   }
   const { body } = await post(server, CHAT, { text: 'Go\u202E Kochi\u200B!' }, fan.token);
@@ -285,9 +323,10 @@ test('a page that joins after a restart is told which messages were taken down o
   const first = await launch(t, 60_000);
   const fan = await signUp(first);
   await first.stop();
-  const [gone, waiting, fine] = await db.query<{ id: number }>(
-    `INSERT INTO chat_messages (match_id, user_id, text, moderation, removed_at)
-     VALUES ('demo', $1, 'taken down', 'ai', now()), ('demo', $1, 'never judged', 'pending', NULL), ('demo', $1, 'judged fine', 'ai', NULL)
+  const [gone, waiting, judging, fine] = await db.query<{ id: number }>(
+    `INSERT INTO chat_messages (match_id, user_id, text, moderation, removed_at, created_at)
+     VALUES ('demo', $1, 'taken down', 'ai', now(), now()), ('demo', $1, 'never judged', 'pending', NULL, now() - interval '1 minute'),
+            ('demo', $1, 'still being judged', 'pending', NULL, now()), ('demo', $1, 'judged fine', 'ai', NULL, now())
      RETURNING id`,
     [fan.user.id],
   );
@@ -297,4 +336,30 @@ test('a page that joins after a restart is told which messages were taken down o
   const removed = () => page.balls.filter((message) => typeOf(message) === 'chat-removed').map((message) => (message as unknown as { id: number }).id);
   await until(() => removed().includes(gone!.id) && removed().includes(waiting!.id), 'the take-downs sent on joining');
   assert.equal(removed().includes(fine!.id), false);
+  // In a deploy, the old server may still be about to approve this one.
+  assert.equal(removed().includes(judging!.id), false);
+});
+
+test('a message another server takes down comes down on this one too', async (t) => {
+  await launch(t, 60_000); // makes the demo match
+  const user = (await new UserStore(db).create(`sync.${Date.now()}@example.com`, 'Sync', 'hash'))!;
+  const published: { type?: string; id?: number }[] = [];
+  const chat = new Chat(db, new AiGuard(new FakeAi()), (_matchId, message) => published.push(message), { syncMs: 50 });
+  await chat.load(['demo']);
+  t.after(() => chat.stop());
+  const [shown, judging] = await db.query<{ id: number }>(
+    `INSERT INTO chat_messages (match_id, user_id, text, moderation) VALUES ('demo', $1, 'shown', 'ai'), ('demo', $1, 'being judged', 'pending') RETURNING id`,
+    [user.id],
+  );
+  const takenDown = (id: number) => published.filter((message) => message.type === 'chat-removed' && message.id === id).length;
+
+  // The other server (in a deploy, the old one) takes a message down.
+  await db.query('UPDATE chat_messages SET removed_at = now() WHERE id = $1', [shown!.id]);
+  await until(() => takenDown(shown!.id) === 1, 'the take-down');
+  // A message the other server is still judging is left to it, until long past the AI's limit.
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(takenDown(judging!.id), 0);
+  await db.query(`UPDATE chat_messages SET created_at = now() - interval '1 minute' WHERE id = $1`, [judging!.id]);
+  await until(() => takenDown(judging!.id) === 1, 'the never-judged message to be taken down');
+  assert.equal(takenDown(shown!.id), 1, 'each take-down is sent once');
 });

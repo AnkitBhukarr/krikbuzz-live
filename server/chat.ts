@@ -28,6 +28,12 @@ const KEPT = 100;
  */
 const MODERATION_WAIT_MS = 1_500;
 const DAY_MS = 24 * 60 * 60_000;
+/**
+ * A message still waiting for the AI after this long was never judged: its server stopped before
+ * the answer came. Well past the AI's 8-second limit, because in a deploy the old server may
+ * still be about to give its answer.
+ */
+const NEVER_JUDGED_AFTER = '20 seconds';
 
 export class Chat {
   readonly #db: Db;
@@ -43,23 +49,32 @@ export class Chat {
   /** Messages taken down lately, so a page that was away when it happened is told on joining. */
   readonly #removed = new Map<string, number[]>();
   readonly #late = new Set<Promise<void>>();
+  readonly #syncMs: number;
+  #syncing: ReturnType<typeof setInterval> | undefined;
 
   /**
-   * `shares`: how many new texts the AI checks for one fan, and for one network, each day. The
-   * site's daily AI limit is shared by everyone, so without these one fan or one network could
-   * use it all up and leave every other fan with only our word rules.
+   * `perFan`, `perNetwork`: how many new texts the AI checks for one fan, and for one network,
+   * each day. The site's daily AI limit is shared by everyone, so without these one fan or one
+   * network could use it all up and leave every other fan with only our word rules.
+   * `syncMs`: how often take-downs are read again from the database (see #sync).
    */
-  constructor(db: Db, ai: AiGuard, publish: (matchId: string, message: object) => void, shares = { perFan: 100, perNetwork: 300 }) {
+  constructor(
+    db: Db,
+    ai: AiGuard,
+    publish: (matchId: string, message: object) => void,
+    { perFan = 100, perNetwork = 300, syncMs = 10_000 } = {},
+  ) {
     this.#db = db;
     this.#ai = ai;
     this.#publish = publish;
-    this.#aiPerFan = new SlidingWindow(shares.perFan, DAY_MS);
-    this.#aiPerNetwork = new SlidingWindow(shares.perNetwork, DAY_MS);
+    this.#aiPerFan = new SlidingWindow(perFan, DAY_MS);
+    this.#aiPerNetwork = new SlidingWindow(perNetwork, DAY_MS);
+    this.#syncMs = syncMs;
   }
 
   /**
-   * At start-up: the last messages of each match. Not those still waiting for the AI when the
-   * server stopped: its answer never came, so nobody knows if they are fine.
+   * At start-up: the last messages of each match. Not those still waiting for the AI: until the
+   * AI answers, nobody knows if they are fine.
    */
   async load(matchIds: string[]): Promise<void> {
     for (const matchId of matchIds) {
@@ -68,15 +83,14 @@ export class Chat {
         [matchId],
       );
       this.#recent.set(matchId, rows.reverse());
-      // Pages reconnect keeping the chat they had. Any of these they still show (taken down, or
-      // never judged because the old server stopped first) is dropped when they join.
-      const gone = await this.#db.query<{ id: number }>(
-        `SELECT id FROM chat_messages WHERE match_id = $1 AND (removed_at IS NOT NULL OR moderation = 'pending')
-         ORDER BY id DESC LIMIT ${KEPT}`,
-        [matchId],
-      );
-      this.#removed.set(matchId, gone.map((row) => row.id).reverse());
+      // Pages reconnect keeping the chat they had. Any of these they still show is dropped when
+      // they join.
+      this.#removed.set(matchId, await this.#takenDown(matchId));
     }
+    this.#syncing ??= setInterval(
+      () => void this.#sync().catch((error) => console.error('Could not read the chat take-downs:', error)),
+      this.#syncMs,
+    ).unref();
   }
 
   /** The newest messages after `afterId`, at most 50, oldest first. */
@@ -154,7 +168,39 @@ export class Chat {
 
   /** Wait for late AI answers, before the database closes. */
   async stop(): Promise<void> {
+    clearInterval(this.#syncing);
     await Promise.all(this.#late);
+  }
+
+  /** Messages taken down, and messages that were never judged, newest last. */
+  async #takenDown(matchId: string): Promise<number[]> {
+    const rows = await this.#db.query<{ id: number }>(
+      `SELECT id FROM chat_messages WHERE match_id = $1
+         AND (removed_at IS NOT NULL OR (moderation = 'pending' AND created_at < now() - interval '${NEVER_JUDGED_AFTER}'))
+       ORDER BY id DESC LIMIT ${KEPT}`,
+      [matchId],
+    );
+    return rows.map((row) => row.id).reverse();
+  }
+
+  /**
+   * Take-downs made by another server reach this one's pages too. In a deploy the old and the new
+   * server run side by side for a while, and the old one can take a message down after the new
+   * one has started. (So can any server, if there are several.) They meet in the database.
+   */
+  async #sync(): Promise<void> {
+    for (const matchId of this.#recent.keys()) {
+      const known = new Set(this.removed(matchId));
+      for (const id of await this.#takenDown(matchId)) if (!known.has(id)) this.#takeDown(matchId, id);
+    }
+  }
+
+  /** Off this server's list and every page now; pages that join later are told too. */
+  #takeDown(matchId: string, id: number): void {
+    const kept = this.#recent.get(matchId) ?? [];
+    this.#recent.set(matchId, kept.filter((other) => other.id !== id));
+    this.#removed.set(matchId, [...this.removed(matchId), id].slice(-KEPT));
+    this.#publish(matchId, { type: 'chat-removed', matchId, id });
   }
 
   /**
@@ -166,10 +212,7 @@ export class Chat {
       const answer = await asking;
       if (answer) this.#remember(key, answer);
       if (answer && !answer.allowed) {
-        const kept = this.#recent.get(message.matchId) ?? [];
-        this.#recent.set(message.matchId, kept.filter((other) => other.id !== message.id));
-        this.#removed.set(message.matchId, [...this.removed(message.matchId), message.id].slice(-KEPT));
-        this.#publish(message.matchId, { type: 'chat-removed', matchId: message.matchId, id: message.id });
+        this.#takeDown(message.matchId, message.id);
         await this.#db.query('UPDATE chat_messages SET removed_at = now() WHERE id = $1', [message.id]);
       } else {
         await this.#db.query('UPDATE chat_messages SET moderation = $2 WHERE id = $1', [message.id, answer ? 'ai' : 'rules']);
@@ -243,7 +286,7 @@ function cleanText(value: string | null): string | null {
     .replace(/\n{3,}/g, '\n\n')
     .trim();
   // Only blank or invisible characters (such as the Hangul filler) is an empty message too.
-  if (!/[^\s\p{Default_Ignorable_Code_Point}\u2800]/u.test(text)) return null;
+  if (!/[^\s\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u.test(text)) return null;
   const length = [...text].length;
   return length >= 1 && length <= MAX_LENGTH ? text : null;
 }

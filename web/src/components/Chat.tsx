@@ -49,12 +49,15 @@ export function Chat({ messages, joined, connection, shown, session, onSignIn, o
     else setError(answer.body.error ?? 'Not sent. Please try again.');
   }
 
+  // Until recent chat arrives, say so, even above the fan's own messages: they can be sent while
+  // the live connection is down, but nobody else's arrive.
+  const waiting = joined ? null : connection === 'reconnecting' ? 'Chat loads when the live connection is back.' : 'Loading chat…';
+
   return (
     <div className="chat">
+      {waiting && messages.length > 0 && <p className="empty">{waiting}</p>}
       {messages.length === 0 ? (
-        <p className="empty">
-          {joined ? 'No messages yet. Say hello!' : connection === 'reconnecting' ? 'Chat loads when the live connection is back.' : 'Loading chat…'}
-        </p>
+        <p className="empty">{waiting ?? 'No messages yet. Say hello!'}</p>
       ) : (
         <ol
           className="chat-list"

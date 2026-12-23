@@ -171,12 +171,20 @@ export function clientAddress(req: Request): string {
  * first 64 bits), because it can pick a new address in that block for every request.
  */
 export function networkOf(address: string): string {
-  const ipv4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  // Some hosts' proxies add the port: "203.0.113.7:54321", "[2001:db8::1]:54321". It changes
+  // with every connection, so it must not count.
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(address);
+  if (bracketed) address = bracketed[1]!;
+  const ipv4 = /^(?:::ffff:)?(\d+\.\d+\.\d+\.\d+)(?::\d+)?$/i.exec(address);
   if (ipv4) return ipv4[1]!;
   if (!address.includes(':')) return address;
-  // The first 4 of the 8 groups. "::" stands for groups of zeros, and "%" starts a zone name.
-  const before = address.split('%')[0]!.split('::')[0]!.split(':').filter(Boolean);
-  const groups = [...before, '0', '0', '0', '0'].slice(0, 4).map((group) => parseInt(group, 16).toString(16));
+  // The first 4 of the 8 groups. "::" stands for as many groups of zeros as are missing, and "%"
+  // starts a zone name.
+  const [head = '', tail] = address.split('%')[0]!.split('::');
+  const left = head.split(':').filter(Boolean);
+  const right = tail === undefined ? [] : tail.split(':').filter(Boolean);
+  const zeros = tail === undefined ? [] : Array<string>(Math.max(0, 8 - left.length - right.length)).fill('0');
+  const groups = [...left, ...zeros, ...right, '0', '0', '0', '0'].slice(0, 4).map((group) => parseInt(group, 16).toString(16));
   return `${groups.join(':')}::/64`;
 }
 
