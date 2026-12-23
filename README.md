@@ -45,7 +45,6 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | `AI_MODEL` | `claude-opus-5-5` | The Claude model to use |
 | `AI` | on | `off` turns the AI off even when a key is set |
 | `PGSSLMODE` | none | `no-verify` encrypts the database connection without checking its certificate (see below) |
-| `KEEP_AWAKE` | off | `on`, on Render: a request to our own address every 10 minutes, so the free plan doesn't stop the server |
 
 To check a new key or model, `node scripts/checkAi.ts` gives the AI each of its jobs once (a few cents) and prints what came back and whether our checks accept it.
 
@@ -55,11 +54,13 @@ Hosted Postgres usually needs an encrypted connection, and the `pg` library chec
 
 ## Put it online
 
-`render.yaml` sets up the server on Render's free plan (Singapore), with the database on Supabase's free plan, which, unlike Render's, is not deleted after 30 days.
+The server runs as a free Docker Space on Hugging Face, and the database is on Supabase's free plan. Neither needs a card.
 
-1. On Supabase, make a project in Southeast Asia (Singapore) and keep its database password. Under Connect, copy the **Session pooler** address (Render can't reach Supabase's direct address, which is IPv6 only) and put the password in it.
-2. On Render, choose New, then Blueprint, and pick this repository. Paste the address as `DATABASE_URL`. `ANTHROPIC_API_KEY` can stay empty. Render makes `AUTH_SECRET` and the admin password (`admin@krikbuzz.example`), which you can read in the service's Environment page.
-3. Each push to `feat/auth` deploys again.
+1. On Supabase, make a project in Southeast Asia (Singapore) and keep its database password. Under Connect, copy the **Session pooler** address (the direct address is IPv6 only) and put the password in it.
+2. On Hugging Face, make a public Space with the Docker SDK, the blank template and the free CPU, and upload the two files in `huggingface/`. When the Space builds, it downloads this repository's `feat/auth` branch from GitHub.
+3. In the Space's settings, add the secrets `DATABASE_URL` (the address), `AUTH_SECRET` and `ADMIN_PASSWORD`, and the variables `ADMIN_EMAIL` and `PGSSLMODE` (`no-verify`). `ANTHROPIC_API_KEY` is an optional secret. For a long random secret: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+
+To deploy a new push, choose **Factory rebuild** in the Space's settings. A free Space goes to sleep after 48 hours with no visitors, and wakes, in about a minute, when someone opens it.
 
 ## Check it
 
