@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import type { AiGuard } from './ai/guard.ts';
 import type { Moderation } from './ai/types.ts';
-import { readText, refuse, requireUser } from './auth.ts';
-import { breaksRules, normalise } from './chatRules.ts';
+import { clientAddress, readText, refuse, requireUser } from './auth.ts';
+import { breaksRules } from './chatRules.ts';
 import type { Db } from './db.ts';
 import type { LiveMatch } from './liveMatch.ts';
 import { parseSince } from './parseSince.ts';
@@ -27,6 +27,7 @@ const KEPT = 100;
  * answered by then, the message is shown and the AI's answer is applied when it comes.
  */
 const MODERATION_WAIT_MS = 1_500;
+const DAY_MS = 24 * 60 * 60_000;
 
 export class Chat {
   readonly #db: Db;
@@ -35,21 +36,35 @@ export class Chat {
   readonly #recent = new Map<string, ChatMessage[]>();
   // The brief's limit: 5 messages per 10 seconds for each fan.
   readonly #limit = new SlidingWindow(5, 10_000);
-  /** The AI's verdicts on texts it has seen, so the same text is never paid for twice. */
+  readonly #aiPerFan: SlidingWindow;
+  readonly #aiPerNetwork: SlidingWindow;
+  /** The AI's verdicts on texts it has already judged, so it is not asked about them again. */
   readonly #verdicts = new Map<string, Moderation>();
+  /** Messages taken down lately, so a page that was away when it happened is told on joining. */
+  readonly #removed = new Map<string, number[]>();
   readonly #late = new Set<Promise<void>>();
 
-  constructor(db: Db, ai: AiGuard, publish: (matchId: string, message: object) => void) {
+  /**
+   * `shares`: how many new texts the AI checks for one fan, and for one network, each day. The
+   * site's daily AI limit is shared by everyone, so without these one person could use it all
+   * up and leave every other fan with only our word rules.
+   */
+  constructor(db: Db, ai: AiGuard, publish: (matchId: string, message: object) => void, shares = { perFan: 100, perNetwork: 300 }) {
     this.#db = db;
     this.#ai = ai;
     this.#publish = publish;
+    this.#aiPerFan = new SlidingWindow(shares.perFan, DAY_MS);
+    this.#aiPerNetwork = new SlidingWindow(shares.perNetwork, DAY_MS);
   }
 
-  /** At start-up: the last messages of each match. */
+  /**
+   * At start-up: the last messages of each match. Not those still waiting for the AI when the
+   * server stopped: its answer never came, so nobody knows if they are fine.
+   */
   async load(matchIds: string[]): Promise<void> {
     for (const matchId of matchIds) {
       const rows = await this.#db.query<ChatMessage>(
-        `${SELECT} WHERE c.match_id = $1 AND c.removed_at IS NULL ORDER BY c.id DESC LIMIT ${KEPT}`,
+        `${SELECT} WHERE c.match_id = $1 AND c.removed_at IS NULL AND c.moderation <> 'pending' ORDER BY c.id DESC LIMIT ${KEPT}`,
         [matchId],
       );
       this.#recent.set(matchId, rows.reverse());
@@ -61,30 +76,44 @@ export class Chat {
     return (this.#recent.get(matchId) ?? []).filter((message) => message.id > afterId).slice(-50);
   }
 
-  async post(match: LiveMatch, user: TokenUser, body: Record<string, unknown>): Promise<{ status: number; body: object; headers?: Record<string, string> }> {
+  /** The ids of messages taken down lately, newest last. */
+  removed(matchId: string): number[] {
+    return this.#removed.get(matchId) ?? [];
+  }
+
+  /** `network` is the sender's IP address. */
+  async post(
+    match: LiveMatch,
+    user: TokenUser,
+    body: Record<string, unknown>,
+    network = 'unknown',
+  ): Promise<{ status: number; body: object; headers?: Record<string, string> }> {
     const text = cleanText(readText(body.text ?? body.message));
     if (!text) return { status: 400, body: { error: `text must be 1 to ${MAX_LENGTH} characters` } };
 
     // Counted when it arrives, before moderation, and whether or not it is then blocked:
     // otherwise someone could make us pay for AI checks without limit.
     const wait = this.#limit.take(String(user.id));
-    if (wait > 0) {
-      const seconds = Math.max(1, Math.ceil(wait / 1000));
-      return {
-        status: 429,
-        headers: { 'Retry-After': String(seconds) },
-        body: { error: `You can send 5 messages every 10 seconds. Try again in ${seconds} s.`, retryAfter: seconds },
-      };
-    }
+    if (wait > 0) return tooMany(wait, `You can send 5 messages every 10 seconds. Try again in ${seconds(wait)} s.`);
 
     const broken = breaksRules(text);
     if (broken) return blocked(broken);
 
-    const key = normalise(text);
+    // Texts that differ only in capitals or spaces share a verdict; any other difference,
+    // even one emoji, is a new text for the AI.
+    const key = text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ');
     let verdict = this.#verdicts.get(key);
     let moderation: 'ai' | 'rules' | 'pending' = 'ai';
     let asking: Promise<Moderation | null> | undefined;
-    if (!verdict) {
+    if (!verdict && !this.#ai.available('moderation')) moderation = 'rules'; // no AI right now: our rules passed it
+    else if (!verdict) {
+      const fan = `user:${user.id}`;
+      const used = Math.max(this.#aiPerFan.wait(fan), this.#aiPerNetwork.wait(network));
+      // A fan past their share waits. Falling back to the word rules instead would let them
+      // post harmless texts until the AI stops checking them, then post insults.
+      if (used > 0) return tooMany(used, `You have sent a lot of new messages today. Try again in ${Math.ceil(used / 60_000)} min.`);
+      this.#aiPerFan.add(fan);
+      this.#aiPerNetwork.add(network);
       asking = this.#ai.run('moderation', (ai, signal) => ai.moderate(text, signal));
       const answer = await Promise.race([asking, wait_(MODERATION_WAIT_MS, 'late' as const)]);
       if (answer === 'late') moderation = 'pending';
@@ -116,16 +145,20 @@ export class Chat {
     await Promise.all(this.#late);
   }
 
-  /** The AI answered after the message was shown. If it says no, the message is taken down. */
+  /**
+   * The AI answered after the message was shown. If it says no, the message is taken down:
+   * first from every page, then in the database, so a database error can't leave it up.
+   */
   #finishLate(message: ChatMessage, key: string, asking: Promise<Moderation | null>): void {
     const done = (async () => {
       const answer = await asking;
       if (answer) this.#remember(key, answer);
       if (answer && !answer.allowed) {
-        await this.#db.query('UPDATE chat_messages SET removed_at = now() WHERE id = $1', [message.id]);
         const kept = this.#recent.get(message.matchId) ?? [];
         this.#recent.set(message.matchId, kept.filter((other) => other.id !== message.id));
+        this.#removed.set(message.matchId, [...this.removed(message.matchId), message.id].slice(-KEPT));
         this.#publish(message.matchId, { type: 'chat-removed', matchId: message.matchId, id: message.id });
+        await this.#db.query('UPDATE chat_messages SET removed_at = now() WHERE id = $1', [message.id]);
       } else {
         await this.#db.query('UPDATE chat_messages SET moderation = $2 WHERE id = $1', [message.id, answer ? 'ai' : 'rules']);
       }
@@ -152,7 +185,7 @@ export function chatRoutes(matches: Map<string, LiveMatch>, chat: Chat, tokens: 
   router.post('/:id/chat', requireUser(tokens), async (req, res) => {
     const match = matches.get(req.params.id as string);
     if (!match) return refuse(res, 404, 'Match not found');
-    const answer = await chat.post(match, res.locals.user as TokenUser, bodyOf(req.body));
+    const answer = await chat.post(match, res.locals.user as TokenUser, bodyOf(req.body), clientAddress(req));
     if (answer.headers) res.set(answer.headers);
     res.status(answer.status).json(answer.body);
   });
@@ -172,14 +205,28 @@ function blocked(category: string) {
   return { status: 422, body: { error: 'Message blocked: it breaks the chat rules.', category } };
 }
 
+function tooMany(waitMs: number, error: string) {
+  return { status: 429, headers: { 'Retry-After': String(seconds(waitMs)) }, body: { error, retryAfter: seconds(waitMs) } };
+}
+
+function seconds(ms: number): number {
+  return Math.max(1, Math.ceil(ms / 1000));
+}
+
+// Characters that show nothing or turn the text around: zero-width spaces, direction marks and
+// overrides, the byte-order mark. Not the zero-width joiner, which emoji such as 👨‍👩‍👧 need.
+const INVISIBLE = /[\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+
 /**
- * Invisible control characters go (new lines stay), runs of blank lines become one, and the
+ * Control and invisible characters go (new lines stay), runs of blank lines become one, and the
  * length is counted in characters, so an emoji counts once. Null if nothing is left or it's too long.
  */
 function cleanText(value: string | null): string | null {
   if (value === null) return null;
   const text = value
+    .toWellFormed()
     .replace(/\r\n?/g, '\n')
+    .replace(INVISIBLE, '')
     .replace(/[^\P{Cc}\n]/gu, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();

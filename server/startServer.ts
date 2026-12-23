@@ -71,6 +71,8 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     return [
       { type: 'leaderboard', matchId, top: leaders.get(matchId) ?? [] },
       ...chat.recent(matchId).map((message) => ({ type: 'chat', ...message })),
+      // A page that was away when a message was taken down still has it: these remove it.
+      ...chat.removed(matchId).map((id) => ({ type: 'chat-removed', matchId, id })),
       { type: 'commentary', matchId, lines: commentary.linesFor(match) },
       ...summaries.for(match).map((summary) => ({ type: 'summary', ...summary })),
     ];

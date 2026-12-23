@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AiGuard } from '../server/ai/guard.ts';
+import { Chat } from '../server/chat.ts';
 import { breaksRules } from '../server/chatRules.ts';
+import { LiveMatch } from '../server/liveMatch.ts';
+import type { TokenUser } from '../server/tokens.ts';
+import { UserStore } from '../server/users.ts';
 import { FakeAi } from './fakeAi.ts';
-import { db, get, launch, post, signUp, until, watch } from './helpers.ts';
+import { db, get, launch, post, signUp, troubledDb, until, watch } from './helpers.ts';
 
 const CHAT = '/api/matches/demo/chat';
 const typeOf = (message: unknown) => (message as { type: string }).type;
@@ -75,7 +80,7 @@ test('our rules leave cricket talk alone', () => {
   }
 });
 
-test('the AI blocks what our rules miss, and each text is only checked once', async (t) => {
+test('the AI blocks what our rules miss, and a text it has judged is not sent to it again', async (t) => {
   const ai = new FakeAi();
   ai.moderation = (text) => (text.includes('worthless') ? { allowed: false, category: 'harassment' } : { allowed: true, category: 'none' });
   const server = await launch(t, 60_000, db, ai);
@@ -130,4 +135,98 @@ test('chat requests are checked: sign-in, match, and text length', async (t) => 
   assert.equal((await post(server, CHAT, { text: '🏏'.repeat(280) }, fan.token)).status, 201, '280 emoji are 280 characters');
   assert.equal((await get(server, '/api/matches/nope/chat')).status, 404);
   assert.equal((await get(server, `${CHAT}?since=abc`)).status, 400);
+});
+
+test('the AI judges each text, even texts that differ only in emoji', async (t) => {
+  const ai = new FakeAi();
+  ai.moderation = (text) => (text.includes('🖕') ? { allowed: false, category: 'harassment' } : { allowed: true, category: 'none' });
+  const server = await launch(t, 60_000, db, ai);
+  const [asha, ravi] = [await signUp(server), await signUp(server)];
+
+  assert.equal((await post(server, CHAT, { text: '🔥🔥🔥' }, asha.token)).status, 201);
+  assert.equal((await post(server, CHAT, { text: '🖕🖕🖕' }, ravi.token)).status, 422, 'one fine emoji message lets no other through');
+  assert.equal((await post(server, CHAT, { text: 'Kohli 🖕' }, ravi.token)).status, 422);
+  assert.equal((await post(server, CHAT, { text: 'Kohli 🐐' }, asha.token)).status, 201, 'one blocked message blocks no other');
+  assert.equal(ai.count('moderate'), 4);
+});
+
+test('numbers that are not phone numbers are fine: times, scores, years', async (t) => {
+  const server = await launch(t, 60_000);
+  const fan = await signUp(server);
+  assert.equal((await post(server, CHAT, { text: `Test message at ${Date.now()}` }, fan.token)).status, 201);
+  for (const text of [`msg ${Math.random()}`, 'Finals in 2003 2011 2023', 'Last two overs: 1 4 0 6 2 1 4 4 0 1 2 6']) {
+    assert.equal(breaksRules(text), null, text);
+  }
+  for (const text of ['call 9876543210', 'ring +91-98765-43210', 'my number is 09876543210']) {
+    assert.equal(breaksRules(text), 'personal_info', text);
+  }
+});
+
+test('our rules see through stars and hidden characters', async (t) => {
+  for (const text of ['f*ck you', 'f**k off', 'fuk you', 'f*** you', 'fu\u200Bck you', 'sh*t team']) {
+    assert.equal(breaksRules(text), 'harassment', text);
+  }
+  const server = await launch(t, 60_000);
+  const fan = await signUp(server);
+  assert.equal((await post(server, CHAT, { text: '\u200B\u200B\u200B' }, fan.token)).status, 400, 'invisible characters alone are an empty message');
+  const { body } = await post(server, CHAT, { text: 'Go\u202E Kochi\u200B!' }, fan.token);
+  assert.equal(body.message.text, 'Go Kochi!', 'characters that hide or turn text around are removed');
+});
+
+test('a message still waiting for the AI when the server stopped is not shown after a restart', async (t) => {
+  const first = await launch(t, 60_000);
+  const fan = await signUp(first);
+  await first.stop();
+  await db.query(
+    `INSERT INTO chat_messages (match_id, user_id, text, moderation) VALUES ('demo', $1, 'never judged', 'pending'), ('demo', $1, 'judged fine', 'ai')`,
+    [fan.user.id],
+  );
+  const server = await launch(t, 60_000);
+  assert.deepEqual((await get(server, CHAT)).body.messages.map((message: { text: string }) => message.text), ['judged fine']);
+});
+
+test('a message the AI takes down leaves every page, even when the database fails to record it', async (t) => {
+  const ai = new FakeAi();
+  ai.delayMs = 2_000;
+  ai.moderation = () => ({ allowed: false, category: 'harassment' });
+  let failed = false;
+  const flaky = troubledDb(async (run, sql) => {
+    if (!failed && sql.includes('SET removed_at')) {
+      failed = true;
+      throw new Error('Query read timeout');
+    }
+    return run();
+  });
+  const server = await launch(t, 60_000, flaky, ai);
+  const fan = await signUp(server);
+  const page = await watch(t, server, '&extras=1');
+
+  const { body } = await post(server, CHAT, { text: 'something subtle' }, fan.token);
+  const removed = (message: unknown) => typeOf(message) === 'chat-removed' && (message as { id: number }).id === body.message.id;
+  await until(() => page.balls.some(removed), 'the message to be taken down');
+  assert.equal(failed, true, 'the database did fail');
+  assert.deepEqual((await get(server, CHAT)).body.messages, []);
+
+  // A page that was away at that moment may still show it: on joining, it is told too.
+  const later = await watch(t, server, '&extras=1');
+  await until(() => later.balls.some(removed), 'the take-down sent on joining');
+});
+
+test("each fan, and each network, has a daily share of AI checks, so nobody can use up everyone's", async (t) => {
+  await launch(t, 60_000); // makes the demo match
+  const ai = new FakeAi();
+  const chat = new Chat(db, new AiGuard(ai), () => {}, { perFan: 3, perNetwork: 4 });
+  const users = new UserStore(db);
+  const fan = async (name: string): Promise<TokenUser> => ({ id: (await users.create(`${name}@example.com`, name, 'hash'))!.id, name, role: 'fan' });
+  const [asha, ravi] = [await fan('asha'), await fan('ravi')];
+  const match = new LiveMatch('demo', 'Demo', []);
+  const send = async (user: TokenUser, text: string, network = '10.0.0.1') => (await chat.post(match, user, { text }, network)).status;
+
+  for (const text of ['Come on', 'Great over', 'What a catch']) assert.equal(await send(asha, text), 201);
+  assert.equal(await send(asha, 'Brilliant'), 429, "past Asha's share");
+  assert.equal(await send(asha, 'great over'), 201, 'a text the AI has already judged uses no share');
+  assert.equal(await send(ravi, 'Well bowled'), 201);
+  assert.equal(await send(ravi, 'Nice shot'), 429, "past the network's share");
+  assert.equal(await send(ravi, 'Nice shot', '10.0.0.2'), 201, 'from another network');
+  assert.equal(ai.count('moderate'), 5);
 });

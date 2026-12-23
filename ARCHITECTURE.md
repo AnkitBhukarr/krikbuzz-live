@@ -99,10 +99,12 @@ A fan predicts the runs in an over that hasn't started: `0-5`, `6-10` or `11+` (
 `POST /api/matches/:id/chat` (`server/chat.ts`) goes through three steps, cheapest first:
 
 1. **The limit.** Each fan may send 5 messages in any 10 seconds (`server/rateLimit.ts` keeps the times of each fan's recent messages). The 6th gets 429 with `Retry-After`. Every message counts as it arrives, before any checks, so someone sending abuse can't make us pay for unlimited AI checks.
-2. **Our own rules** (`server/chatRules.ts`). The text is lower-cased, look-alike characters become letters (`1d10t` is `idiot`), and it is checked against swear words and abuse in English and Hinglish, insults aimed at someone, threats, links, phone numbers and emails. A match is blocked with 422 at once, with no AI.
-3. **The AI** judges the rest, such as an insult with no swear word in it. If it answers within 1.5 seconds, that decides. If not, the message is shown, and if the AI then blocks it, it is taken down and every page is told (`chat-removed`). If the AI is down, our rules alone decide. Each text is only sent to the AI once.
+2. **Our own rules** (`server/chatRules.ts`). The text is lower-cased, stars and invisible characters are dropped (`f*ck`, `fu\u200Bck`), look-alike characters become letters (`1d10t` is `idiot`), and it is checked against swear words and abuse in English and Hinglish, insults aimed at someone, threats, links, Indian mobile numbers and emails. A match is blocked with 422 at once, with no AI.
+3. **The AI** judges the rest, such as an insult with no swear word in it. If it answers within 1.5 seconds, that decides. If not, the message is shown, and if the AI then blocks it, it is taken down and every page is told (`chat-removed`). If the AI is down, our rules alone decide. A text the AI has already judged is not sent to it again: texts that differ only in capitals or spaces share a verdict, and any other difference, even one emoji, makes a new text.
 
-The last 100 messages of each match are kept in memory, so a page that joins gets recent chat without a database query.
+Each fan may have 100 new texts checked by the AI a day, and each network 300. The site's daily AI limit is shared by everyone, so without these shares one person could use it all up and leave every other fan with only our word rules. Past a share, new texts get 429. Falling back to our rules for that fan instead would let them post harmless texts until the AI stops checking, then post insults.
+
+The last 100 messages of each match are kept in memory, so a page that joins gets recent chat without a database query, and is told which messages were taken down lately, in case it showed one while it was away. A message still waiting for the AI when the server stopped is never shown again: its verdict was lost, so nobody knows if it is fine.
 
 ## How the AI is kept from inventing stats
 

@@ -7,20 +7,25 @@ import type { ModerationCategory } from './ai/types.ts';
 
 const LOOKALIKES: Record<string, string> = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '@': 'a', '5': 's', $: 's', '7': 't', '!': 'i' };
 
-/** Lower case, look-alike characters as letters, everything else that isn't a letter as a space. */
+/**
+ * Lower case, look-alike characters as letters, everything else that isn't a letter as a space.
+ * Stars and invisible characters are dropped first, so "f*ck" and "fu\u200Bck" become one word.
+ */
 export function normalise(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
+    .replace(/[*\p{Cf}]/gu, '')
     .replace(/[0134@5$7!]/g, (character) => LOOKALIKES[character]!)
     .replace(/[^\p{L}]+/gu, ' ')
     .trim();
 }
 
-// Each letter may repeat ("fuuuck"), so the words are written with +.
+// Each letter may repeat ("fuuuck"), so the words are written with +. Some letters may be
+// missing, as in "fuk" or "f*ck" (the star is dropped).
 const RULES: [RegExp, ModerationCategory][] = [
-  [/\bf+u*c+k+/, 'harassment'],
-  [/\bs+h+i+t+\b/, 'harassment'],
+  [/\bf+u*c*k+/, 'harassment'],
+  [/\bs+h+i*t+\b/, 'harassment'],
   [/\bb+i+t+c+h+/, 'harassment'],
   [/\bb+a+s+t+a+r+d+/, 'harassment'],
   [/\ba+s+s+h+o+l+e+/, 'harassment'],
@@ -49,16 +54,21 @@ const RULES: [RegExp, ModerationCategory][] = [
   [/\bkys\b/, 'self_harm'],
 ];
 
-// Checked on the text as typed, because they need the dots and digits.
+// Checked on the text as typed, because they need the dots, digits and stars.
 // Not .in or .co: people type "over.In the next" without a space.
 const LINK = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|net|org|io|xyz|ly|app|link|gg)\b/i;
-const PHONE = /(?:\+?\d[\s-]?){10,}/;
+// An Indian mobile number: 10 digits starting 6 to 9, maybe after +91 or 0, maybe split 5 + 5.
+// Not part of a longer number, so a time like 1766400000000 or a list of scores is fine.
+const PHONE = /(?<![\d.])(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/;
 const EMAIL = /\S+@\S+\.\S+/;
+// "f***", with the letters hidden.
+const MASKED = /\bf\*{2,}/i;
 
 /** Why a message breaks our own rules, or null if it doesn't. */
 export function breaksRules(text: string): ModerationCategory | null {
   if (LINK.test(text)) return 'spam';
   if (PHONE.test(text) || EMAIL.test(text)) return 'personal_info';
+  if (MASKED.test(text)) return 'harassment';
   const words = normalise(text);
   for (const [rule, category] of RULES) if (rule.test(words)) return category;
   return null;
