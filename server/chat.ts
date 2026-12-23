@@ -46,8 +46,8 @@ export class Chat {
 
   /**
    * `shares`: how many new texts the AI checks for one fan, and for one network, each day. The
-   * site's daily AI limit is shared by everyone, so without these one person could use it all
-   * up and leave every other fan with only our word rules.
+   * site's daily AI limit is shared by everyone, so without these one fan or one network could
+   * use it all up and leave every other fan with only our word rules.
    */
   constructor(db: Db, ai: AiGuard, publish: (matchId: string, message: object) => void, shares = { perFan: 100, perNetwork: 300 }) {
     this.#db = db;
@@ -68,6 +68,14 @@ export class Chat {
         [matchId],
       );
       this.#recent.set(matchId, rows.reverse());
+      // Pages reconnect keeping the chat they had. Any of these they still show (taken down, or
+      // never judged because the old server stopped first) is dropped when they join.
+      const gone = await this.#db.query<{ id: number }>(
+        `SELECT id FROM chat_messages WHERE match_id = $1 AND (removed_at IS NOT NULL OR moderation = 'pending')
+         ORDER BY id DESC LIMIT ${KEPT}`,
+        [matchId],
+      );
+      this.#removed.set(matchId, gone.map((row) => row.id).reverse());
     }
   }
 
@@ -81,7 +89,7 @@ export class Chat {
     return this.#removed.get(matchId) ?? [];
   }
 
-  /** `network` is the sender's IP address. */
+  /** `network` is the sender's network, from clientAddress. */
   async post(
     match: LiveMatch,
     user: TokenUser,
@@ -105,22 +113,26 @@ export class Chat {
     let verdict = this.#verdicts.get(key);
     let moderation: 'ai' | 'rules' | 'pending' = 'ai';
     let asking: Promise<Moderation | null> | undefined;
-    if (!verdict && !this.#ai.available('moderation')) moderation = 'rules'; // no AI right now: our rules passed it
-    else if (!verdict) {
+    if (!verdict) {
       const fan = `user:${user.id}`;
-      const used = Math.max(this.#aiPerFan.wait(fan), this.#aiPerNetwork.wait(network));
-      // A fan past their share waits. Falling back to the word rules instead would let them
+      // A fan past their own share waits. Falling back to the word rules instead would let them
       // post harmless texts until the AI stops checking them, then post insults.
-      if (used > 0) return tooMany(used, `You have sent a lot of new messages today. Try again in ${Math.ceil(used / 60_000)} min.`);
-      this.#aiPerFan.add(fan);
-      this.#aiPerNetwork.add(network);
-      asking = this.#ai.run('moderation', (ai, signal) => ai.moderate(text, signal));
-      const answer = await Promise.race([asking, wait_(MODERATION_WAIT_MS, 'late' as const)]);
-      if (answer === 'late') moderation = 'pending';
-      else if (answer === null) moderation = 'rules'; // no AI, or it failed: our rules passed it
+      const fanWait = this.#aiPerFan.wait(fan);
+      if (fanWait > 0) return tooMany(fanWait, `You have sent a lot of new messages today. Try again in ${Math.ceil(fanWait / 60_000)} min.`);
+      // No AI right now, or this network has had its share today (many fans can share one
+      // address, as at a college): our word rules passed it. Nobody waits for what others sent.
+      if (!this.#ai.available('moderation') || this.#aiPerNetwork.wait(network) > 0) moderation = 'rules';
       else {
-        verdict = answer;
-        this.#remember(key, answer);
+        this.#aiPerFan.add(fan);
+        this.#aiPerNetwork.add(network);
+        asking = this.#ai.run('moderation', (ai, signal) => ai.moderate(text, signal));
+        const answer = await Promise.race([asking, wait_(MODERATION_WAIT_MS, 'late' as const)]);
+        if (answer === 'late') moderation = 'pending';
+        else if (answer === null) moderation = 'rules'; // no AI, or it failed: our rules passed it
+        else {
+          verdict = answer;
+          this.#remember(key, answer);
+        }
       }
     }
     if (verdict && !verdict.allowed) return blocked(verdict.category);
@@ -230,6 +242,8 @@ function cleanText(value: string | null): string | null {
     .replace(/[^\P{Cc}\n]/gu, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+  // Only blank or invisible characters (such as the Hangul filler) is an empty message too.
+  if (!/[^\s\p{Default_Ignorable_Code_Point}\u2800]/u.test(text)) return null;
   const length = [...text].length;
   return length >= 1 && length <= MAX_LENGTH ? text : null;
 }

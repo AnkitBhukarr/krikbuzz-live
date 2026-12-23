@@ -8,25 +8,32 @@ export function SignIn({ open, onClose, onSignedIn }: { open: boolean; onClose: 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Counts the times the dialog was closed. An answer that comes after the dialog was closed
+  // belongs to an earlier person, so it must not sign anyone in or show an old error.
+  const closings = useRef(0);
 
   useEffect(() => {
     const element = dialog.current;
     if (open && !element?.open) element?.showModal();
     if (!open) {
       if (element?.open) element.close();
+      closings.current += 1;
       // On a shared phone, the next person must not find the last person's email and password.
       form.current?.reset();
       setMode('login');
       setError(null);
+      setBusy(false);
     }
   }, [open]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
+    const closedBefore = closings.current;
     setBusy(true);
     setError(null);
     const answer = await call<Session>(`/api/auth/${mode}`, { method: 'POST', body: Object.fromEntries(new FormData(event.currentTarget)) });
+    if (closings.current !== closedBefore) return;
     setBusy(false);
     if (answer.ok && answer.body.token && answer.body.user) onSignedIn({ token: answer.body.token, user: answer.body.user });
     else setError(answer.body.error ?? 'Something went wrong. Please try again.');

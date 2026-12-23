@@ -27,6 +27,15 @@ test('extras sent again after a reconnect are added only once', () => {
   assert.deepEqual(extras.summaries.map((one) => one.headline), ['B']);
 });
 
+test('a message taken down stays down, even if a copy of it arrives afterwards', () => {
+  const chat = { type: 'chat', id: 9, matchId: 'demo', user: { id: 1, name: 'Asha' }, text: 'something subtle', createdAt: '' };
+  let extras = withExtra(NO_EXTRAS, chat);
+  extras = withExtra(extras, { type: 'chat-removed', matchId: 'demo', id: 9 });
+  // The sender's page can get the server's answer to "send" after the take-down.
+  extras = withExtra(extras, chat);
+  assert.deepEqual(extras.chat, []);
+});
+
 test('chat and the leaderboard say "loading" until the socket has sent what a joining page gets', () => {
   assert.equal(NO_EXTRAS.joined, false);
   const chat = { type: 'chat', id: 7, matchId: 'demo', user: { id: 1, name: 'Asha' }, text: 'hi', createdAt: '' };

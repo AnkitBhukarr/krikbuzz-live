@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import type { Ball } from '../../../shared/cricket.ts';
+import { inningsFinished, type Ball } from '../../../shared/cricket.ts';
 import { BUCKETS, nextOver, type Bucket } from '../../../shared/predictions.ts';
 import { call, type Session } from '../api.ts';
 import type { Leader } from '../extras.ts';
+import type { Connection } from '../liveFeed.ts';
 
 interface Prediction {
   id: number;
@@ -18,15 +19,16 @@ interface Prediction {
 interface Props {
   balls: Ball[];
   leaders: Leader[];
-  /** Whether the leaderboard has arrived. */
+  /** Whether the leaderboard has arrived. It comes with the live connection. */
   joined: boolean;
+  connection: Connection;
   session: Session | null;
   onSignIn: () => void;
   onSignedOut: () => void;
 }
 
 /** Pick the runs for the next over, see how your picks did, and the leaderboard. */
-export function Predict({ balls, leaders, joined, session, onSignIn, onSignedOut }: Props) {
+export function Predict({ balls, leaders, joined, connection, session, onSignIn, onSignedOut }: Props) {
   const last = balls.at(-1);
   const next = nextOver(last);
   const [mine, setMine] = useState<Prediction[]>([]);
@@ -35,9 +37,10 @@ export function Predict({ balls, leaders, joined, session, onSignIn, onSignedOut
   const [result, setResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // An over that has just finished is scored a moment later, so fetch our picks again then.
+  // An over that has just finished is scored a moment later, so fetch our picks again then. An
+  // innings can also end part-way through an over, when the target is reached or all are out.
   const overDone = last ? `${last.seq}` : '';
-  const scoringDue = last ? last.isLegal && last.ball === 6 : false;
+  const scoringDue = last ? (last.isLegal && last.ball === 6) || inningsFinished(last) : false;
   useEffect(() => {
     if (!session) {
       setMine([]);
@@ -140,7 +143,13 @@ export function Predict({ balls, leaders, joined, session, onSignIn, onSignedOut
       <div className="leaders">
         <h3>Leaderboard</h3>
         {leaders.length === 0 ? (
-          <p className="empty">{joined ? 'No predictions yet. Be the first!' : 'Loading the leaderboard…'}</p>
+          <p className="empty">
+            {joined
+              ? 'No predictions yet. Be the first!'
+              : connection === 'reconnecting'
+                ? 'The leaderboard loads when the live connection is back.'
+                : 'Loading the leaderboard…'}
+          </p>
         ) : (
           <table>
             <caption className="visually-hidden">Top fans by points</caption>

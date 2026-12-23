@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { networkOf } from '../server/auth.ts';
 import { checkPassword, hashPassword } from '../server/passwords.ts';
 import { Tokens } from '../server/tokens.ts';
 import { UserStore } from '../server/users.ts';
@@ -281,4 +282,14 @@ test('names are kept whole up to 100 characters', async (t) => {
   assert.equal((await post(server, '/api/auth/signup', { email: newEmail(), password: PASSWORD, name: unique })).body.user.name, unique);
   const long = await post(server, '/api/auth/signup', { email: newEmail(), password: PASSWORD, name: 'x'.repeat(150) });
   assert.equal(long.body.user.name, 'x'.repeat(100));
+});
+
+test('limits per network count a whole IPv6 home network as one', () => {
+  assert.equal(networkOf('203.0.113.7'), '203.0.113.7');
+  assert.equal(networkOf('::ffff:203.0.113.7'), '203.0.113.7', 'IPv4, as Node can write it');
+  // A home or phone gets a block of 2^64 addresses and can use a new one for every request.
+  assert.equal(networkOf('2001:db8:85a3:1:abcd:1:2:3'), '2001:db8:85a3:1::/64');
+  assert.equal(networkOf('2001:0db8:85a3:0001::9'), '2001:db8:85a3:1::/64');
+  assert.equal(networkOf('2001:db8::1'), '2001:db8:0:0::/64');
+  assert.equal(networkOf('fe80::1%eth0'), 'fe80:0:0:0::/64');
 });

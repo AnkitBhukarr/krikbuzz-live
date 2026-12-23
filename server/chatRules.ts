@@ -15,32 +15,33 @@ export function normalise(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/[*\p{Cf}]/gu, '')
+    .replace(/[*\p{Default_Ignorable_Code_Point}]/gu, '')
     .replace(/[0134@5$7!]/g, (character) => LOOKALIKES[character]!)
     .replace(/[^\p{L}]+/gu, ' ')
     .trim();
 }
 
-// Each letter may repeat ("fuuuck"), so the words are written with +. Some letters may be
-// missing, as in "fuk" or "f*ck" (the star is dropped).
+// Each letter may repeat ("fuuuck"), so the words are written with +. A letter that people
+// usually hide may be missing, as in "fuk", or "b*tch" once the star is dropped. Not more than
+// that: "fukat" (free) and "Fukrey" are ordinary Hinglish.
 const RULES: [RegExp, ModerationCategory][] = [
-  [/\bf+u*c*k+/, 'harassment'],
+  [/\bf+u*c+k+|\bf+u*k+(ing|in|n|er|ed|s)?\b/, 'harassment'],
   [/\bs+h+i*t+\b/, 'harassment'],
-  [/\bb+i+t+c+h+/, 'harassment'],
+  [/\bb+i*t+c+h+/, 'harassment'],
   [/\bb+a+s+t+a+r+d+/, 'harassment'],
-  [/\ba+s+s+h+o+l+e+/, 'harassment'],
+  [/\ba+s*h+o+l+e+/, 'harassment'],
   [/\bd+i+c+k+h+e+a+d+/, 'harassment'],
-  [/\bc+u+n+t+/, 'harassment'],
+  [/\bc+u*n+t+/, 'harassment'],
   [/\bs+l+u+t+/, 'harassment'],
   [/\bw+h+o+r+e+/, 'harassment'],
   [/\br+e+t+a+r+d+/, 'hate'],
   [/\bf+a+g+o*t*s?\b/, 'hate'],
   [/\bn+i+g+(a+|e+r+)s?\b/, 'hate'],
   // Hindi and Hinglish abuse, as it is usually typed in English letters
-  [/\bm+a+d+a+r+c+h+o+d+/, 'harassment'],
-  [/\bb+h?e+n+c+h+o+d+/, 'harassment'],
-  [/\bc+h+u+t+i+y+a+/, 'harassment'],
-  [/\bg+a+a*n+d+u+/, 'harassment'],
+  [/\bm+a+d+a+r+c+h+o*d+/, 'harassment'],
+  [/\bb+h?e*n+c+h+o*d+/, 'harassment'],
+  [/\bc+h+u*t+i+y+a+/, 'harassment'],
+  [/\bg+a*n+d+u+/, 'harassment'],
   [/\bh+a+r+a+m+i+/, 'harassment'],
   [/\bb+h+o+s+d+i+k+e+/, 'harassment'],
   [/\bk+u+t+t+[ae]+\b/, 'harassment'],
@@ -57,19 +58,37 @@ const RULES: [RegExp, ModerationCategory][] = [
 // Checked on the text as typed, because they need the dots, digits and stars.
 // Not .in or .co: people type "over.In the next" without a space.
 const LINK = /\bhttps?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|net|org|io|xyz|ly|app|link|gg)\b/i;
-// An Indian mobile number: 10 digits starting 6 to 9, maybe after +91 or 0, maybe split 5 + 5.
-// Not part of a longer number, so a time like 1766400000000 or a list of scores is fine.
-const PHONE = /(?<![\d.])(?:\+?91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}(?!\d)/;
 const EMAIL = /\S+@\S+\.\S+/;
 // "f***", with the letters hidden.
 const MASKED = /\bf\*{2,}/i;
+// Characters put inside a word to hide it: "f.ck", "f#ck", "b*tch".
+const MASKS = /(?<=\p{L})[*#@.]+(?=\p{L})/gu;
+
+// A run of digits as people write phone numbers: "9876543210", "98765 43210", "987 654 3210",
+// "98-76-54-32-10", "+44 7911 123456". Groups after a space have 3 or more digits, so a list of
+// scores such as "98 76 54 32" or ball-by-ball runs such as "1 4 0 6" is not one run.
+// Not straight after a digit or a dot, so the digits of a decimal are not read as a number.
+const DIGIT_RUN = /(?<![\d.])(?:\+\d{1,4}[ .-]?)?\d{2,}(?: \d{3,}|[.-]\d{2,})*/g;
+
+/** An Indian mobile number (10 digits starting 6 to 9, maybe after 91 or 0), or + and a number from any country. */
+function isPhoneNumber(run: string): boolean {
+  let digits = run.replace(/\D/g, '');
+  if (run.startsWith('+') && !digits.startsWith('91')) return digits.length >= 8 && digits.length <= 15;
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return /^[6-9]\d{9}$/.test(digits);
+}
 
 /** Why a message breaks our own rules, or null if it doesn't. */
 export function breaksRules(text: string): ModerationCategory | null {
-  if (LINK.test(text)) return 'spam';
-  if (PHONE.test(text) || EMAIL.test(text)) return 'personal_info';
-  if (MASKED.test(text)) return 'harassment';
-  const words = normalise(text);
-  for (const [rule, category] of RULES) if (rule.test(words)) return category;
+  // Checked without the characters that show nothing, which could hide a word or a number.
+  const visible = text.replace(/\p{Default_Ignorable_Code_Point}/gu, '');
+  if (LINK.test(visible)) return 'spam';
+  if ((visible.match(DIGIT_RUN) ?? []).some(isPhoneNumber) || EMAIL.test(visible)) return 'personal_info';
+  if (MASKED.test(visible)) return 'harassment';
+  // The words as typed, and again with the characters hiding letters left out.
+  for (const words of new Set([normalise(visible), normalise(visible.replace(MASKS, ''))])) {
+    for (const [rule, category] of RULES) if (rule.test(words)) return category;
+  }
   return null;
 }

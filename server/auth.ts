@@ -158,11 +158,26 @@ function cleanName(value: unknown): string | null {
 }
 
 /**
- * The visitor's IP address. On a host, every request comes through the host's proxy, which
- * says who sent it in X-Forwarded-For. `trust proxy` (set in app.ts) tells Express to read it.
+ * The visitor's network, for the limits per network. On a host, every request comes through the
+ * host's proxy, which says who sent it in X-Forwarded-For. `trust proxy` (set in app.ts) tells
+ * Express to read it.
  */
 export function clientAddress(req: Request): string {
-  return req.ip ?? req.socket.remoteAddress ?? 'unknown';
+  return networkOf(req.ip ?? req.socket.remoteAddress ?? 'unknown');
+}
+
+/**
+ * An IPv4 address as it is. For IPv6, the block of addresses one home or phone is given (the
+ * first 64 bits), because it can pick a new address in that block for every request.
+ */
+export function networkOf(address: string): string {
+  const ipv4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  if (ipv4) return ipv4[1]!;
+  if (!address.includes(':')) return address;
+  // The first 4 of the 8 groups. "::" stands for groups of zeros, and "%" starts a zone name.
+  const before = address.split('%')[0]!.split('::')[0]!.split(':').filter(Boolean);
+  const groups = [...before, '0', '0', '0', '0'].slice(0, 4).map((group) => parseInt(group, 16).toString(16));
+  return `${groups.join(':')}::/64`;
 }
 
 export function refuse(res: Response, status: number, error: string, extra: object = {}): void {

@@ -75,6 +75,12 @@ test('our rules leave cricket talk alone', () => {
     'Need 45 from 20, still possible',
     'Over.In the next one he got a four',
     'Bumrah 4-0-21-3, brilliant',
+    // Hinglish and names that start like swear words
+    'Fukat mein wicket de diya',
+    'Ye toh fukra nikla',
+    'Fukrey wali batting',
+    'Steve Harmison bowled well',
+    'Benched again, sad',
   ]) {
     assert.equal(breaksRules(text), null, text);
   }
@@ -154,21 +160,58 @@ test('numbers that are not phone numbers are fine: times, scores, years', async 
   const server = await launch(t, 60_000);
   const fan = await signUp(server);
   assert.equal((await post(server, CHAT, { text: `Test message at ${Date.now()}` }, fan.token)).status, 201);
-  for (const text of [`msg ${Math.random()}`, 'Finals in 2003 2011 2023', 'Last two overs: 1 4 0 6 2 1 4 4 0 1 2 6']) {
+  for (const text of [
+    `msg ${Math.random()}`,
+    'msg 0.9876543210',
+    'Finals in 2003 2011 2023',
+    'Last two overs: 1 4 0 6 2 1 4 4 0 1 2 6',
+    'Top scores 98 76 54 32 10',
+    'Totals 150 160 170 180',
+  ]) {
     assert.equal(breaksRules(text), null, text);
   }
-  for (const text of ['call 9876543210', 'ring +91-98765-43210', 'my number is 09876543210']) {
+  for (const text of [
+    'call 9876543210',
+    'ring +91-98765-43210',
+    'my number is 09876543210',
+    'call me 987 654 3210',
+    'call me 9876-543210',
+    'call me 98-76-54-32-10',
+    'call me +44 7911 123456',
+    'call +1 415 555 2671',
+  ]) {
     assert.equal(breaksRules(text), 'personal_info', text);
   }
 });
 
-test('our rules see through stars and hidden characters', async (t) => {
-  for (const text of ['f*ck you', 'f**k off', 'fuk you', 'f*** you', 'fu\u200Bck you', 'sh*t team']) {
+test('our rules see through stars, other masks and hidden characters', async (t) => {
+  for (const text of [
+    'f*ck you',
+    'f**k off',
+    'fuk you',
+    'f*** you',
+    'fu\u200Bck you',
+    'sh*t team',
+    'fu\u034Fck you',
+    'f\uFE0Fuck you',
+    'f\u00AD*** you',
+    'b*tch',
+    'a**hole',
+    'c*nt',
+    'ch*tiya',
+    'g*ndu',
+    'f#ck you',
+    'f@ck you',
+    'f.ck you',
+  ]) {
     assert.equal(breaksRules(text), 'harassment', text);
   }
+  assert.equal(breaksRules('call me 98765\u200D43210'), 'personal_info');
   const server = await launch(t, 60_000);
   const fan = await signUp(server);
-  assert.equal((await post(server, CHAT, { text: '\u200B\u200B\u200B' }, fan.token)).status, 400, 'invisible characters alone are an empty message');
+  for (const text of ['\u200B\u200B\u200B', '\u3164\u3164', '\u2800\u2800', '\u00AD\u034F']) {
+    assert.equal((await post(server, CHAT, { text }, fan.token)).status, 400, `${JSON.stringify(text)} shows nothing, so it is an empty message`);
+  }
   const { body } = await post(server, CHAT, { text: 'Go\u202E Kochi\u200B!' }, fan.token);
   assert.equal(body.message.text, 'Go Kochi!', 'characters that hide or turn text around are removed');
 });
@@ -212,7 +255,7 @@ test('a message the AI takes down leaves every page, even when the database fail
   await until(() => later.balls.some(removed), 'the take-down sent on joining');
 });
 
-test("each fan, and each network, has a daily share of AI checks, so nobody can use up everyone's", async (t) => {
+test("each fan, and each network, has a daily share of AI checks, so no one fan or network can use up everyone's", async (t) => {
   await launch(t, 60_000); // makes the demo match
   const ai = new FakeAi();
   const chat = new Chat(db, new AiGuard(ai), () => {}, { perFan: 3, perNetwork: 4 });
@@ -223,10 +266,35 @@ test("each fan, and each network, has a daily share of AI checks, so nobody can 
   const send = async (user: TokenUser, text: string, network = '10.0.0.1') => (await chat.post(match, user, { text }, network)).status;
 
   for (const text of ['Come on', 'Great over', 'What a catch']) assert.equal(await send(asha, text), 201);
-  assert.equal(await send(asha, 'Brilliant'), 429, "past Asha's share");
+  assert.equal(await send(asha, 'Brilliant'), 429, "past Asha's own share");
   assert.equal(await send(asha, 'great over'), 201, 'a text the AI has already judged uses no share');
   assert.equal(await send(ravi, 'Well bowled'), 201);
-  assert.equal(await send(ravi, 'Nice shot'), 429, "past the network's share");
-  assert.equal(await send(ravi, 'Nice shot', '10.0.0.2'), 201, 'from another network');
+  assert.equal(ai.count('moderate'), 4, "the network's share is used up");
+
+  // Others on that network are not refused for what was sent before: our word rules check them.
+  assert.equal(await send(ravi, 'Nice shot'), 201);
+  assert.equal(await send(ravi, 'f*ck this'), 422);
+  assert.equal(ai.count('moderate'), 4);
+  const [row] = await db.query<{ moderation: string }>(`SELECT moderation FROM chat_messages WHERE text = 'Nice shot'`);
+  assert.equal(row?.moderation, 'rules');
+  assert.equal(await send(ravi, 'Lovely drive', '10.0.0.2'), 201, 'from another network, the AI checks again');
   assert.equal(ai.count('moderate'), 5);
+});
+
+test('a page that joins after a restart is told which messages were taken down or never judged', async (t) => {
+  const first = await launch(t, 60_000);
+  const fan = await signUp(first);
+  await first.stop();
+  const [gone, waiting, fine] = await db.query<{ id: number }>(
+    `INSERT INTO chat_messages (match_id, user_id, text, moderation, removed_at)
+     VALUES ('demo', $1, 'taken down', 'ai', now()), ('demo', $1, 'never judged', 'pending', NULL), ('demo', $1, 'judged fine', 'ai', NULL)
+     RETURNING id`,
+    [fan.user.id],
+  );
+  // Pages reconnect keeping the chat they had, so they must be told to drop these.
+  const server = await launch(t, 60_000);
+  const page = await watch(t, server, '&extras=1');
+  const removed = () => page.balls.filter((message) => typeOf(message) === 'chat-removed').map((message) => (message as unknown as { id: number }).id);
+  await until(() => removed().includes(gone!.id) && removed().includes(waiting!.id), 'the take-downs sent on joining');
+  assert.equal(removed().includes(fine!.id), false);
 });

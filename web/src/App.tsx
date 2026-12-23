@@ -131,12 +131,21 @@ export function App() {
               <BallFeed balls={balls} lines={extras.lines} />
             </Panel>
             <Panel id="predict" title="Predictions" className="play" selected={tab} showTitle>
-              <Predict balls={balls} leaders={extras.leaders} joined={extras.joined} session={session} onSignIn={signIn} onSignedOut={signedOut} />
+              <Predict
+                balls={balls}
+                leaders={extras.leaders}
+                joined={extras.joined}
+                connection={connection}
+                session={session}
+                onSignIn={signIn}
+                onSignedOut={signedOut}
+              />
             </Panel>
             <Panel id="chat" title="Chat" className="chat-panel" selected={tab} showTitle>
               <Chat
                 messages={extras.chat}
                 joined={extras.joined}
+                connection={connection}
                 shown={tab === 'chat'}
                 session={session}
                 onSignIn={signIn}

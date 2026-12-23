@@ -1,11 +1,13 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { call, type Session } from '../api.ts';
 import type { ChatMessage } from '../extras.ts';
+import type { Connection } from '../liveFeed.ts';
 
 interface Props {
   messages: ChatMessage[];
-  /** Whether recent chat has arrived. */
+  /** Whether recent chat has arrived. It comes with the live connection. */
   joined: boolean;
+  connection: Connection;
   /** Whether the Chat tab is the one showing, on phones. */
   shown: boolean;
   session: Session | null;
@@ -14,7 +16,7 @@ interface Props {
   onSent: (message: ChatMessage) => void;
 }
 
-export function Chat({ messages, joined, shown, session, onSignIn, onSignedOut, onSent }: Props) {
+export function Chat({ messages, joined, connection, shown, session, onSignIn, onSignedOut, onSent }: Props) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,7 +43,8 @@ export function Chat({ messages, joined, shown, session, onSignIn, onSignedOut, 
       atBottom.current = true;
       onSent(answer.body.message);
     } else if (answer.status === 422) setError("Not sent: it breaks the chat rules. No abuse, links or phone numbers, please.");
-    else if (answer.status === 429) setError(`Slow down: 5 messages every 10 seconds. Try again in ${answer.body.retryAfter ?? 'a few'} s.`);
+    // The server says which limit it was: 5 messages every 10 seconds, or the day's share.
+    else if (answer.status === 429) setError(answer.body.error ?? `Slow down. Try again in ${answer.body.retryAfter ?? 'a few'} s.`);
     else if (answer.status === 401) onSignedOut();
     else setError(answer.body.error ?? 'Not sent. Please try again.');
   }
@@ -49,7 +52,9 @@ export function Chat({ messages, joined, shown, session, onSignIn, onSignedOut, 
   return (
     <div className="chat">
       {messages.length === 0 ? (
-        <p className="empty">{joined ? 'No messages yet. Say hello!' : 'Loading chat…'}</p>
+        <p className="empty">
+          {joined ? 'No messages yet. Say hello!' : connection === 'reconnecting' ? 'Chat loads when the live connection is back.' : 'Loading chat…'}
+        </p>
       ) : (
         <ol
           className="chat-list"

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { call, type Session } from '../api.ts';
 
 const SUGGESTIONS = ['Who is the top scorer?', "What's the score?", 'Who is bowling?', 'How many runs are needed?'];
@@ -23,11 +23,15 @@ export function Ask({ session }: { session: Session | null }) {
   const [answer, setAnswer] = useState<{ question: string; answer: string; refused: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The same, for the voice callback below: it was made in an earlier render, so its `busy`
+  // could be out of date.
+  const busyNow = useRef(false);
   const [listening, setListening] = useState(false);
 
   async function ask(asked: string) {
     const trimmed = asked.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busyNow.current) return;
+    busyNow.current = true;
     setBusy(true);
     setError(null);
     const result = await call<{ answer: string; refused: boolean }>('/api/matches/demo/ask', {
@@ -35,6 +39,7 @@ export function Ask({ session }: { session: Session | null }) {
       token: session?.token,
       body: { question: trimmed },
     });
+    busyNow.current = false;
     setBusy(false);
     if (result.ok && result.body.answer) setAnswer({ question: trimmed, answer: result.body.answer, refused: result.body.refused === true });
     else if (result.status === 429) setError(`Too many questions. Try again in ${result.body.retryAfter ?? 'a few'} s.`);
@@ -47,6 +52,7 @@ export function Ask({ session }: { session: Session | null }) {
     const recognizer = new Recognizer();
     recognizer.lang = 'en-IN';
     recognizer.onresult = (event) => {
+      if (busyNow.current) return; // another question is being answered
       const said = event.results[0][0].transcript;
       setQuestion(said);
       void ask(said);
@@ -68,7 +74,8 @@ export function Ask({ session }: { session: Session | null }) {
         <label htmlFor="ask-question">Ask about this match</label>
         <div className="ask-row">
           <input id="ask-question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={300} placeholder="Who is the top scorer?" autoComplete="off" />
-          <button type="submit" className="primary" disabled={busy || question.trim() === ''}>
+          {/* Not disabled: a button that disables itself when pressed loses keyboard focus. */}
+          <button type="submit" className="primary" aria-disabled={busy || question.trim() === ''}>
             Ask
           </button>
           {Recognizer && (
@@ -86,6 +93,7 @@ export function Ask({ session }: { session: Session | null }) {
             // Not disabled while busy: a button that disables itself loses keyboard focus.
             aria-disabled={busy}
             onClick={() => {
+              if (busyNow.current) return;
               setQuestion(suggestion);
               void ask(suggestion);
             }}

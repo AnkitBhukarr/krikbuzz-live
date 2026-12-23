@@ -41,9 +41,14 @@ export interface Extras {
   summaries: Summary[];
   /** Whether the socket has sent what a joining page gets. Until then, empty lists mean "loading". */
   joined: boolean;
+  /**
+   * Ids of messages taken down. A copy that arrives after the take-down is not shown: the
+   * sender's own page can get one, when the server's answer to "send" comes last.
+   */
+  removed: number[];
 }
 
-export const NO_EXTRAS: Extras = { lines: {}, chat: [], leaders: [], summaries: [], joined: false };
+export const NO_EXTRAS: Extras = { lines: {}, chat: [], leaders: [], summaries: [], joined: false, removed: [] };
 
 /**
  * The summaries to show while match `loop` is played: its own, or the last match's until it
@@ -72,11 +77,14 @@ export function withExtra(extras: Extras, message: { type: string; [key: string]
     }
     case 'chat': {
       const { type: _type, ...chat } = message as unknown as ChatMessage & { type: string };
-      if (extras.chat.some((other) => other.id === chat.id)) return extras;
+      if (extras.removed.includes(chat.id) || extras.chat.some((other) => other.id === chat.id)) return extras;
       return { ...extras, chat: [...extras.chat, chat].sort((a, b) => a.id - b.id).slice(-100) };
     }
-    case 'chat-removed':
-      return { ...extras, chat: extras.chat.filter((other) => other.id !== message.id) };
+    case 'chat-removed': {
+      const id = message.id as number;
+      const removed = extras.removed.includes(id) ? extras.removed : [...extras.removed, id].slice(-100);
+      return { ...extras, chat: extras.chat.filter((other) => other.id !== id), removed };
+    }
     case 'leaderboard': // the first thing a joining page is sent
       return { ...extras, leaders: message.top as Leader[], joined: true };
     case 'summary': {
