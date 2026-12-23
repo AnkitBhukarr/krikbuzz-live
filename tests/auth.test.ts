@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { checkPassword, hashPassword } from '../server/passwords.ts';
 import { Tokens } from '../server/tokens.ts';
-import { ADMIN, adminToken, assertNoGaps, get, launch, post, signUp, until, watch } from './helpers.ts';
+import { UserStore } from '../server/users.ts';
+import { ADMIN, adminToken, assertNoGaps, db, get, launch, post, signUp, until, watch } from './helpers.ts';
 
 const newEmail = () => `${randomUUID()}@example.com`;
 const PASSWORD = 'a-good-password';
@@ -204,12 +205,80 @@ test('one network gets 50 wrong passwords in 15 minutes, whatever emails it trie
       body: JSON.stringify({ email, password: 'not-it' }),
     });
 
-  const tries = await Promise.all(Array.from({ length: 50 }, () => login('203.0.113.7', newEmail())));
-  assert.deepEqual(new Set(tries.map((answer) => answer.status)), new Set([401]));
+  // Sent all at once, so every one is being checked before any has failed.
+  const tries = await Promise.all(Array.from({ length: 60 }, () => login('203.0.113.7', newEmail())));
+  assert.deepEqual(countStatuses(tries), { 401: 50, 429: 10 });
   const blocked = await login('203.0.113.7', newEmail());
   assert.equal(blocked.status, 429);
   assert.ok(Number(blocked.headers.get('retry-after')) > 0);
   assert.equal((await blocked.json()).retryAfter > 0, true);
   // Another network is not affected.
   assert.equal((await login('198.51.100.9', newEmail())).status, 401);
+});
+
+/** How many answers had each status, such as { 401: 10, 429: 30 }. */
+function countStatuses(answers: { status: number }[]): Record<number, number> {
+  const counts: Record<number, number> = {};
+  for (const { status } of answers) counts[status] = (counts[status] ?? 0) + 1;
+  return counts;
+}
+
+test('wrong passwords sent all at once still get only 10 answers, and right ones all get in', async (t) => {
+  const server = await launch(t, 60_000);
+  const email = newEmail();
+  const other = newEmail();
+  await post(server, '/api/auth/signup', { email, password: PASSWORD });
+  await post(server, '/api/auth/signup', { email: other, password: PASSWORD });
+
+  const guesses = await Promise.all(
+    Array.from({ length: 40 }, (_, i) => post(server, '/api/auth/login', { email, password: `guess-${i}` })),
+  );
+  assert.deepEqual(countStatuses(guesses), { 401: 10, 429: 30 });
+  // Now even the right password has to wait.
+  assert.equal((await post(server, '/api/auth/login', { email, password: PASSWORD })).status, 429);
+
+  // Many logins at once with the right password, such as a test starting 20 clients, all work.
+  const logins = await Promise.all(Array.from({ length: 20 }, () => post(server, '/api/auth/login', { email: other, password: PASSWORD })));
+  assert.deepEqual(countStatuses(logins), { 200: 20 });
+});
+
+test('an email no account can have is a wrong login, not a crash', async (t) => {
+  const server = await launch(t, 60_000);
+  for (const email of [`${'a'.repeat(300)}@example.com`, 'a\u0000b@example.com', '\u0000']) {
+    const answer = await post(server, '/api/auth/login', { email, password: PASSWORD });
+    assert.deepEqual([answer.status, answer.body], [401, { error: 'Wrong email or password' }]);
+  }
+  const signup = await post(server, '/api/auth/signup', { email: 'a\u0000b@example.com', password: PASSWORD });
+  assert.equal(signup.status, 400);
+});
+
+test('emails with capitals in any alphabet can log in after signing up', async (t) => {
+  const server = await launch(t, 60_000);
+  // Postgres and JavaScript lower-case the final sigma and the dotted capital I differently.
+  for (const email of ['ΟΔΥΣ@example.com', 'İLKER@example.com', 'ÄSHA@example.com']) {
+    assert.equal((await post(server, '/api/auth/signup', { email, password: PASSWORD })).status, 201, email);
+    const login = await post(server, '/api/auth/login', { email, password: PASSWORD });
+    assert.equal(login.status, 200, email);
+    assert.equal(login.body.user.email, email, 'the email comes back as typed');
+  }
+});
+
+test('when the admin email setting changes, the old admin becomes a fan', async () => {
+  const users = new UserStore(db);
+  const hash = await hashPassword('old-admin-password');
+  await users.saveAdmin('old-admin@example.com', 'Admin', hash);
+  await users.saveAdmin('new-admin@example.com', 'Admin', hash);
+  assert.equal((await users.findByEmail('old-admin@example.com'))?.user.role, 'fan');
+  assert.equal((await users.findByEmail('new-admin@example.com'))?.user.role, 'admin');
+  // Starting again with the same setting changes nothing.
+  await users.saveAdmin('new-admin@example.com', 'Admin', hash);
+  assert.equal((await users.findByEmail('new-admin@example.com'))?.user.role, 'admin');
+});
+
+test('names are kept whole up to 100 characters', async (t) => {
+  const server = await launch(t, 60_000);
+  const unique = `user_${randomUUID()}`;
+  assert.equal((await post(server, '/api/auth/signup', { email: newEmail(), password: PASSWORD, name: unique })).body.user.name, unique);
+  const long = await post(server, '/api/auth/signup', { email: newEmail(), password: PASSWORD, name: 'x'.repeat(150) });
+  assert.equal(long.body.user.name, 'x'.repeat(100));
 });

@@ -1,7 +1,9 @@
 /**
  * "At most `limit` events in any `windowMs`", counted separately for each key, such as a
  * user id or an IP address. It keeps the times of recent events only, and nothing in it
- * waits, so in Node two requests can never be counted at the same moment.
+ * waits, so in Node two requests can never be counted at the same moment. A caller that
+ * checks with wait() and counts later with add() must not await in between, or requests
+ * arriving together all pass the check before any of them is counted.
  */
 export class SlidingWindow {
   readonly #limit: number;

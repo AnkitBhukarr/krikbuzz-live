@@ -147,7 +147,7 @@ tbody small { display: block; font-size: 0.8125rem; color: var(--ink-soft); }
   min-height: 2.25rem; padding: 0 0.85rem; border: 1px solid rgb(246 248 244 / 0.35); border-radius: 4px;
   background: none; color: var(--chalk); font-weight: 600;
 }
-.who { font-size: 0.875rem; color: var(--chalk-soft); }
+.who { font-size: 0.875rem; color: var(--chalk-soft); display: inline-block; max-width: 12rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 
 /* Buttons and forms */
 .primary { min-height: 2.75rem; padding: 0 1.1rem; border: 0; border-radius: 4px; background: var(--board); color: var(--chalk); font-weight: 600; }
@@ -193,7 +193,7 @@ label { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.9375rem; }
 .predict h4 span { color: var(--ink-soft); }
 .mine li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.35rem 0; border-top: 1px solid var(--line); font-size: 0.9375rem; }
 .leaders { margin-top: 1.25rem; }
-.leaders th[scope='row'] { text-align: left; font-weight: 600; }
+.leaders th[scope='row'] { text-align: left; font-weight: 600; overflow-wrap: anywhere; }
 .leaders td:first-child, .leaders thead th:first-child { width: 2.5rem; text-align: left; color: var(--ink-soft); }
 .leaders thead th:nth-child(2) { text-align: left; }
 .leaders tr[data-me='true'] { background: rgb(242 177 52 / 0.2); }

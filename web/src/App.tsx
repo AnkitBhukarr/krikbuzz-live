@@ -71,7 +71,9 @@ export function App() {
                   Bowl 6 balls
                 </button>
               )}
-              <span className="who">{session.user.name}</span>
+              <span className="who" title={session.user.name}>
+                {session.user.name}
+              </span>
               <button type="button" onClick={() => setSession(null)}>
                 Log out
               </button>

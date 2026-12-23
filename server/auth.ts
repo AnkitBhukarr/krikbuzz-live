@@ -3,16 +3,19 @@ import { Router, type Request, type RequestHandler, type Response } from 'expres
 import { checkPassword, hashPassword } from './passwords.ts';
 import { SlidingWindow } from './rateLimit.ts';
 import type { TokenUser, Tokens } from './tokens.ts';
-import type { UserStore } from './users.ts';
+import { emailKey, type UserStore } from './users.ts';
 
 // Six characters, so the usual test passwords ("secret", "pass123") work. Guessing is slowed
 // by the hash and by the limits below rather than by forcing long passwords.
 export const MIN_PASSWORD = 6;
 const MAX_PASSWORD = 200;
-const MAX_NAME = 40;
-// Deliberately loose: something@something.something with no spaces. The only real test of an
-// address is sending mail to it, and this app sends no mail.
-const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Long enough for "user_" plus a UUID, a name tests often make to be unique.
+const MAX_NAME = 100;
+const MAX_EMAIL = 254;
+// Deliberately loose: something@something.something with no spaces or invisible control
+// characters. The only real test of an address is sending mail to it, and this app sends none.
+const EMAIL = /^[^\s@\p{Cc}]+@[^\s@\p{Cc}]+\.[^\s@\p{Cc}]+$/u;
+const CONTROL = /\p{Cc}/u;
 const FIFTEEN_MINUTES = 15 * 60_000;
 
 /** POST /signup, POST /login and GET /me. Mounted at /api/auth. */
@@ -53,14 +56,23 @@ export function authRoutes(users: UserStore, tokens: Tokens): Router {
     const address = readText(req.body?.email)?.trim();
     const secret = readText(req.body?.password);
     if (!address || !secret) return refuse(res, 400, 'Send your email and password');
+    // No account can have an address like these, so there is nothing to look up or count. Not
+    // counting them also keeps a huge "email" from being stored as a key in the limits.
+    if (address.length > MAX_EMAIL || CONTROL.test(address)) return refuse(res, 401, 'Wrong email or password');
 
-    const account = address.toLowerCase();
+    const account = emailKey(address);
     const network = clientAddress(req);
-    const wait = Math.max(accountFailures.wait(account), networkFailures.wait(network));
-    if (wait > 0) return tooMany(res, wait, 'Too many wrong passwords. Try again later.');
+    const lockedFor = () => Math.max(accountFailures.wait(account), networkFailures.wait(network));
+    // Checked before the slow hash, so a locked account costs us no work...
+    if (lockedFor() > 0) return tooMany(res, lockedFor(), 'Too many wrong passwords. Try again later.');
 
     const found = await users.findByEmail(account);
     const right = await checkPassword(secret, found?.passwordHash ?? (await decoy));
+    // ...and again after it. Guesses sent at the same moment are hashed side by side, and the
+    // ones that finished first may have used up the limit. From this check to the answer there
+    // is no await, so no other request can run in between: at most 10 guesses get an answer.
+    const wait = lockedFor();
+    if (wait > 0) return tooMany(res, wait, 'Too many wrong passwords. Try again later.');
     if (!found || !right) {
       accountFailures.add(account);
       networkFailures.add(network);
@@ -126,7 +138,7 @@ function tokenOf(req: Request): string | undefined {
 export function readEmail(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const email = value.trim();
-  return email.length <= 254 && EMAIL.test(email) ? email : null;
+  return email.length <= MAX_EMAIL && EMAIL.test(email) ? email : null;
 }
 
 /** A string as it is, or a number as a string, so `"password": 123456` works too. */
