@@ -20,9 +20,16 @@ const MAX_RETRY_MS = 10_000;
  * Follows one match. It loads the balls so far, then listens for new ones. After a
  * dropped connection it asks for everything after the last ball it has.
  */
+export interface FeedOptions {
+  /** Also receive chat, commentary, the leaderboard and summaries. */
+  extras?: boolean;
+  onExtra?: (message: { type: string }) => void;
+}
+
 export class LiveFeed {
   readonly #matchId: string;
   readonly #onChange: (state: FeedState) => void;
+  readonly #options: FeedOptions;
   #state = STARTING;
   #socket: WebSocket | null = null;
   #attempts = 0;
@@ -32,9 +39,10 @@ export class LiveFeed {
   #watchdog: number | undefined;
   #stopped = false;
 
-  constructor(matchId: string, onChange: (state: FeedState) => void) {
+  constructor(matchId: string, onChange: (state: FeedState) => void, options: FeedOptions = {}) {
     this.#matchId = matchId;
     this.#onChange = onChange;
+    this.#options = options;
   }
 
   start(): void {
@@ -82,13 +90,15 @@ export class LiveFeed {
     const isLatest = this.#newAttempt();
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
     const since = this.#state.balls.at(-1)?.seq ?? 0;
-    const socket = new WebSocket(`${scheme}://${location.host}/ws?matchId=${this.#matchId}&since=${since}`);
+    const extras = this.#options.extras ? '&extras=1' : '';
+    const socket = new WebSocket(`${scheme}://${location.host}/ws?matchId=${this.#matchId}&since=${since}${extras}`);
     this.#socket = socket;
     this.#lastHeardAt = Date.now();
 
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data as string) as { type: string };
       if (message.type === 'ball') this.#addBall(message as Ball);
+      else if (!this.#stopped) this.#options.onExtra?.(message);
     };
     socket.onclose = () => {
       if (!isLatest()) return;

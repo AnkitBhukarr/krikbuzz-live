@@ -1,14 +1,23 @@
-import { useLayoutEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import { useLayoutEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { buildScorecard } from '../../shared/cricket.ts';
+import { call, useSession } from './api.ts';
+import { Ask } from './components/Ask.tsx';
 import { BallFeed } from './components/BallFeed.tsx';
+import { Chat } from './components/Chat.tsx';
+import { Predict } from './components/Predict.tsx';
 import { Scoreboard } from './components/Scoreboard.tsx';
 import { Scorecard } from './components/Scorecard.tsx';
+import { SignIn } from './components/SignIn.tsx';
+import { Summaries } from './components/Summaries.tsx';
 import type { Connection } from './liveFeed.ts';
 import { useLiveFeed } from './useLiveFeed.ts';
 
 const TABS = [
-  { id: 'balls', label: 'Ball by ball' },
-  { id: 'scorecard', label: 'Scorecard' },
+  { id: 'balls', label: 'Balls' },
+  { id: 'scorecard', label: 'Card' },
+  { id: 'predict', label: 'Predict' },
+  { id: 'chat', label: 'Chat' },
+  { id: 'ask', label: 'Ask' },
 ] as const;
 
 type TabId = (typeof TABS)[number]['id'];
@@ -20,9 +29,12 @@ const CONNECTION_TEXT: Record<Connection, string> = {
 };
 
 export function App() {
-  const { phase, connection, balls, previousResult, retry } = useLiveFeed('demo');
+  const { phase, connection, balls, previousResult, extras, addExtra, retry } = useLiveFeed('demo');
+  const { session, setSession } = useSession();
   const innings = useMemo(() => buildScorecard(balls), [balls]);
   const [tab, setTab] = useState<TabId>('balls');
+  const [signingIn, setSigningIn] = useState(false);
+  const loop = balls.at(-1)?.loop;
 
   // A fan who has scrolled down and changes tab should see the top of the new tab, not its middle.
   // On phones the tabs stay stuck to the top of the screen, so the top of a tab is just below them.
@@ -34,18 +46,51 @@ export function App() {
     if (hidden > 0) window.scrollBy(0, -hidden);
   }, [tab]);
 
+  const signIn = () => setSigningIn(true);
+  const signedOut = () => {
+    setSession(null);
+    setSigningIn(true);
+  };
+
   return (
     <>
       <header className="masthead">
         <h1>
           <img src="/ball.svg" alt="" width="22" height="22" /> Krikbuzz Live
         </h1>
-        {phase !== 'error' && (
-          <p className="connection" data-state={connection} role="status">
-            {CONNECTION_TEXT[connection]}
-          </p>
-        )}
+        <div className="masthead-end">
+          {phase !== 'error' && (
+            <p className="connection" data-state={connection} role="status">
+              {CONNECTION_TEXT[connection]}
+            </p>
+          )}
+          {session ? (
+            <>
+              {session.user.role === 'admin' && (
+                <button type="button" onClick={() => void call('/api/matches/demo/simulate', { method: 'POST', token: session.token, body: { balls: 6 } })}>
+                  Bowl 6 balls
+                </button>
+              )}
+              <span className="who">{session.user.name}</span>
+              <button type="button" onClick={() => setSession(null)}>
+                Log out
+              </button>
+            </>
+          ) : (
+            <button type="button" onClick={signIn}>
+              Log in
+            </button>
+          )}
+        </div>
       </header>
+      <SignIn
+        open={signingIn}
+        onClose={() => setSigningIn(false)}
+        onSignedIn={(next) => {
+          setSession(next);
+          setSigningIn(false);
+        }}
+      />
 
       <main>
         {phase === 'loading' && (
@@ -73,36 +118,39 @@ export function App() {
           <div className="match">
             <Scoreboard balls={balls} innings={innings} previousResult={previousResult} />
             <Tabs selected={tab} onSelect={setTab} />
-            <section
-              id="panel-balls"
-              className="panel feed"
-              role="tabpanel"
-              aria-labelledby="heading-balls"
-              tabIndex={0}
-              data-selected={tab === 'balls'}
-            >
-              <h2 id="heading-balls" className="visually-hidden">
-                Ball by ball
-              </h2>
-              <BallFeed balls={balls} />
-            </section>
-            <section
-              id="panel-scorecard"
-              className="panel card"
-              role="tabpanel"
-              aria-labelledby="heading-scorecard"
-              tabIndex={0}
-              data-selected={tab === 'scorecard'}
-            >
-              <h2 id="heading-scorecard" className="visually-hidden">
-                Scorecard
-              </h2>
+            <Panel id="balls" title="Ball by ball" className="feed" selected={tab}>
+              <BallFeed balls={balls} lines={extras.lines} />
+            </Panel>
+            <Panel id="predict" title="Predictions" className="play" selected={tab} showTitle>
+              <Predict balls={balls} leaders={extras.leaders} session={session} onSignIn={signIn} onSignedOut={signedOut} />
+            </Panel>
+            <Panel id="chat" title="Chat" className="chat-panel" selected={tab} showTitle>
+              <Chat messages={extras.chat} session={session} onSignIn={signIn} onSignedOut={signedOut} onSent={(message) => addExtra({ type: 'chat', ...message })} />
+            </Panel>
+            <Panel id="ask" title="Ask the match" className="ask-panel" selected={tab} showTitle>
+              <Ask session={session} />
+            </Panel>
+            <Panel id="scorecard" title="Scorecard" className="card" selected={tab}>
+              <Summaries summaries={extras.summaries.filter((summary) => summary.loop === loop)} />
               <Scorecard innings={innings} />
-            </section>
+            </Panel>
           </div>
         )}
       </main>
     </>
+  );
+}
+
+function Panel(props: { id: TabId; title: string; className: string; selected: TabId; showTitle?: boolean; children: ReactNode }) {
+  const { id, title, className, selected, showTitle = false, children } = props;
+  return (
+    <section id={`panel-${id}`} className={`panel ${className}`} role="tabpanel" aria-labelledby={`heading-${id}`} tabIndex={0} data-selected={selected === id}>
+      {/* On phones the tab names the panel. On wide screens there are no tabs, so some panels show their name. */}
+      <h2 id={`heading-${id}`} className={showTitle ? 'panel-title' : 'visually-hidden'}>
+        {title}
+      </h2>
+      {children}
+    </section>
   );
 }
 

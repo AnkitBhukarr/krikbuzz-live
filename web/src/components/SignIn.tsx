@@ -1,0 +1,70 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { call, type Session } from '../api.ts';
+
+/** Log in or create an account, in a dialog the browser keeps keyboard focus inside. */
+export function SignIn({ open, onClose, onSignedIn }: { open: boolean; onClose: () => void; onSignedIn: (session: Session) => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (open && !element?.open) element?.showModal();
+    if (!open && element?.open) element.close();
+  }, [open]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    const answer = await call<Session>(`/api/auth/${mode}`, { method: 'POST', body: Object.fromEntries(new FormData(event.currentTarget)) });
+    setBusy(false);
+    if (answer.ok && answer.body.token && answer.body.user) onSignedIn({ token: answer.body.token, user: answer.body.user });
+    else setError(answer.body.error ?? 'Something went wrong. Please try again.');
+  }
+
+  function switchTo(next: 'login' | 'signup') {
+    setMode(next);
+    setError(null);
+  }
+
+  return (
+    <dialog ref={dialog} className="sign-in" aria-labelledby="sign-in-title" onClose={onClose}>
+      <form onSubmit={submit}>
+        <h2 id="sign-in-title">{mode === 'login' ? 'Log in' : 'Create an account'}</h2>
+        {mode === 'signup' && (
+          <label>
+            Name
+            <input name="name" autoComplete="nickname" maxLength={40} required />
+          </label>
+        )}
+        <label>
+          Email
+          <input name="email" type="email" autoComplete="email" required />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" autoComplete={mode === 'login' ? 'current-password' : 'new-password'} minLength={6} maxLength={200} required />
+        </label>
+        {error && (
+          <p className="form-error" role="alert">
+            {error}
+          </p>
+        )}
+        <button type="submit" className="primary" disabled={busy}>
+          {busy ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Sign up'}
+        </button>
+        <p className="switch">
+          {mode === 'login' ? 'New here? ' : 'Already have an account? '}
+          <button type="button" className="link" onClick={() => switchTo(mode === 'login' ? 'signup' : 'login')}>
+            {mode === 'login' ? 'Create an account' : 'Log in'}
+          </button>
+        </p>
+        <button type="button" className="close" onClick={onClose} aria-label="Close">
+          ×
+        </button>
+      </form>
+    </dialog>
+  );
+}

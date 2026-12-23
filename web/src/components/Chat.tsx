@@ -1,0 +1,90 @@
+import { useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { call, type Session } from '../api.ts';
+import type { ChatMessage } from '../extras.ts';
+
+interface Props {
+  messages: ChatMessage[];
+  session: Session | null;
+  onSignIn: () => void;
+  onSignedOut: () => void;
+  onSent: (message: ChatMessage) => void;
+}
+
+export function Chat({ messages, session, onSignIn, onSignedOut, onSent }: Props) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const list = useRef<HTMLOListElement>(null);
+  const atBottom = useRef(true);
+
+  // Keep the newest message in view, unless the fan has scrolled up to read.
+  useLayoutEffect(() => {
+    if (list.current && atBottom.current) list.current.scrollTop = list.current.scrollHeight;
+  }, [messages]);
+
+  async function send(event: FormEvent) {
+    event.preventDefault();
+    if (!session) return onSignIn();
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setError(null);
+    const answer = await call<{ message: ChatMessage }>('/api/matches/demo/chat', { method: 'POST', token: session.token, body: { text: trimmed } });
+    setBusy(false);
+    if (answer.status === 201 && answer.body.message) {
+      setText('');
+      atBottom.current = true;
+      onSent(answer.body.message);
+    } else if (answer.status === 422) setError("Not sent: it breaks the chat rules. No abuse, links or phone numbers, please.");
+    else if (answer.status === 429) setError(`Slow down: 5 messages every 10 seconds. Try again in ${answer.body.retryAfter ?? 'a few'} s.`);
+    else if (answer.status === 401) onSignedOut();
+    else setError(answer.body.error ?? 'Not sent. Please try again.');
+  }
+
+  return (
+    <div className="chat">
+      {messages.length === 0 ? (
+        <p className="empty">No messages yet. Say hello!</p>
+      ) : (
+        <ol
+          className="chat-list"
+          ref={list}
+          aria-label="Chat messages"
+          tabIndex={0}
+          onScroll={(event) => {
+            const element = event.currentTarget;
+            atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+          }}
+        >
+          {messages.map((message) => (
+            <li key={message.id} data-me={message.user.id === session?.user.id}>
+              <strong>{message.user.name}</strong> {message.text}
+            </li>
+          ))}
+        </ol>
+      )}
+      <form className="chat-form" onSubmit={send}>
+        <label htmlFor="chat-text" className="visually-hidden">
+          Your message
+        </label>
+        <input
+          id="chat-text"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          maxLength={280}
+          autoComplete="off"
+          placeholder={session ? 'Say something…' : 'Log in to chat'}
+          disabled={!session}
+        />
+        <button type="submit" className="primary" disabled={busy || (session !== null && text.trim() === '')}>
+          {session ? 'Send' : 'Log in'}
+        </button>
+      </form>
+      {error && (
+        <p className="form-error" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

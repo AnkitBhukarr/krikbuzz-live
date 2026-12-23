@@ -16,6 +16,7 @@ Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](A
 | Fan chat with moderation | Done (AI moderation switches on with the AI service) |
 | AI commentary and "Ask the match" | Done (the AI parts switch on with the AI service) |
 | AI innings summary (good to have) | Done |
+| Page: sign-in, predictions, leaderboard, chat, Ask (with voice), commentary under each ball | Done |
 
 ## Run it
 

@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { describeBall, plural, type Ball } from '../../../shared/cricket.ts';
+import type { Line } from '../extras.ts';
 import { BallMark } from './BallMark.tsx';
 
 function groupByOver(balls: Ball[]): Ball[][] {
@@ -12,14 +13,14 @@ function groupByOver(balls: Ball[]): Ball[][] {
   return overs;
 }
 
-export function BallFeed({ balls }: { balls: Ball[] }) {
+export function BallFeed({ balls, lines }: { balls: Ball[]; lines: Record<number, Line> }) {
   return groupByOver(balls)
     .reverse()
-    .map((over) => <Over key={over[0]!.seq} balls={over} />);
+    .map((over) => <Over key={over[0]!.seq} balls={over} lines={lines} />);
 }
 
 const Over = memo(
-  function Over({ balls }: { balls: Ball[] }) {
+  function Over({ balls, lines }: { balls: Ball[]; lines: Record<number, Line> }) {
     const first = balls[0]!;
     const runs = balls.reduce((sum, ball) => sum + ball.runs, 0);
     return (
@@ -43,6 +44,8 @@ const Over = memo(
                 <span>
                   {ball.bowler} to {ball.striker}
                 </span>
+                {/* A plain line only repeats what is shown above it, so only the AI's lines are shown. */}
+                {lines[ball.seq]?.source === 'ai' && <em className="commentary">{lines[ball.seq]!.text}</em>}
               </p>
             </li>
           ))}
@@ -50,6 +53,7 @@ const Over = memo(
       </section>
     );
   },
-  // Finished overs never change, so only the newest over is drawn again when a ball arrives.
-  (before, after) => before.balls.length === after.balls.length,
+  // Finished overs only change when a line of commentary arrives, so the other overs aren't drawn again.
+  (before, after) =>
+    before.balls.length === after.balls.length && before.balls.every((ball) => before.lines[ball.seq]?.text === after.lines[ball.seq]?.text),
 );
