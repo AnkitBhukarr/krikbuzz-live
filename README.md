@@ -39,6 +39,11 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | none | The admin account. It is created, or updated to match, every time the server starts. Nobody can sign up as an admin. |
 | `ADMIN_NAME` | `Admin` | The admin's display name |
 | `TRUST_PROXY` | `1` | How many proxies stand between visitors and the server. Hosts have one. It lets the limits per network see each visitor's real address. |
+| `ANTHROPIC_API_KEY` | none | Turns the AI on (Claude). Without it, everything still works: chat uses only our own rules, commentary and summaries are written by our code, and Ask answers the common questions. |
+| `AI_MODEL` | `claude-opus-5-5` | The Claude model to use |
+| `AI` | on | `off` turns the AI off even when a key is set |
+
+Before going live, `node scripts/warmAi.ts` writes the commentary for every scripted ball in advance (about 1,150 lines, a one-off cost of a few dollars), so fans see AI lines from the start. It skips lines already written.
 
 Hosted Postgres usually needs an encrypted connection, and the `pg` library checks the database's certificate fully, even for `sslmode=require`. Some hosts, such as Aiven, DigitalOcean and Supabase, sign it with their own certificate authority, and then the connection is refused. Either set `NODE_EXTRA_CA_CERTS` to the host's CA certificate file, so the check passes, or add `?sslmode=no-verify` to the URL, which encrypts without checking. While the database can't be reached, the server logs the error and tries again every 2 seconds.
 
@@ -132,4 +137,13 @@ The demo match has the id `demo`. A ball looks like this:
 
 ## Where AI was used
 
-This project is built with Claude Code (Claude Opus 5.5), which the contest allows. So far it has written the server (including sign-up, login and roles), the page, the tests and these documents, following a plan I approved. AI review agents then tested the live feed for bugs, and the confirmed ones were fixed. Some of the tests came from those reviews.
+**Building it.** This project is built with Claude Code (Claude Opus 5.5), which the contest allows. It has written the server (sign-up and roles, predictions, chat, the AI features), the page, the tests and these documents, following a plan I approved. AI review agents then tested the code for bugs, and the confirmed ones were fixed. Some of the tests came from those reviews.
+
+**In the app.** Claude (`claude-opus-5-5`, through Anthropic's SDK, in `server/ai/claude.ts`) does four jobs, and in each one our code checks its answer before anyone sees it:
+
+- Chat moderation: whether a message that passed our own rules is abuse. Messages are blocked with 422.
+- Commentary: one line per ball, from that ball's facts. Numbers, names and claims are checked against the facts.
+- Ask the match: only which kind of question was asked, and which player or team. The answer is written by our code from the scorecard.
+- Innings summaries: a headline and three highlights, checked like the commentary.
+
+Every call has a time limit and a daily cap, and after three failures in a row the AI is left alone for a minute. Each feature has a fallback that needs no AI.
