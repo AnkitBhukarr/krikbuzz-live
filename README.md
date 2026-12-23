@@ -54,13 +54,13 @@ Hosted Postgres usually needs an encrypted connection, and the `pg` library chec
 
 ## Put it online
 
-The server runs as a free Docker Space on Hugging Face, and the database is on Supabase's free plan. Neither needs a card.
+The server runs on Railway, and the database is on Supabase's free plan.
 
 1. On Supabase, make a project in Southeast Asia (Singapore) and keep its database password. Under Connect, copy the **Session pooler** address (the direct address is IPv6 only) and put the password in it.
-2. On Hugging Face, make a public Space with the Docker SDK, the blank template and the free CPU, and upload the two files in `huggingface/`. When the Space builds, it downloads this repository's `feat/auth` branch from GitHub.
-3. In the Space's settings, add the secrets `DATABASE_URL` (the address), `AUTH_SECRET` and `ADMIN_PASSWORD`, and the variables `ADMIN_EMAIL` and `PGSSLMODE` (`no-verify`). `ANTHROPIC_API_KEY` is an optional secret. For a long random secret: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
+2. On Railway, make a project from this GitHub repository. It builds the `Dockerfile`, and `railway.json` makes it wait for `/api/health` before a new version takes over. In the service's settings, choose the Southeast Asia region, next to the database, and generate a public domain.
+3. Add the variables `DATABASE_URL` (the address), `AUTH_SECRET` and `ADMIN_PASSWORD` (long random strings), `ADMIN_EMAIL`, and `PGSSLMODE` (`no-verify`). `ANTHROPIC_API_KEY` is optional. For a long random string: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`.
 
-To deploy a new push, choose **Factory rebuild** in the Space's settings. A free Space goes to sleep after 48 hours with no visitors, and wakes, in about a minute, when someone opens it.
+Each push to `feat/auth` deploys again. Railway's trial gives $5 of credit for 30 days, with no card. When it ends, the server stops until the plan is upgraded.
 
 ## Check it
 
