@@ -45,6 +45,15 @@ export function createApp(parts: AppParts): Express {
   // forgets the header still works. Nothing we accept is bigger than a few hundred bytes.
   app.use('/api', express.json({ limit: '16kb', type: () => true }));
 
+  // Only while setting up a host: what its proxies say about who sent a request, and the address
+  // we take from that, to find the right TRUST_PROXY.
+  if (process.env.LOG_FORWARDED === 'on') {
+    app.use('/api/health', (req, _res, next) => {
+      console.log(`X-Forwarded-For: ${req.headers['x-forwarded-for'] ?? 'none'} | taken as: ${req.ip}`);
+      next();
+    });
+  }
+
   app.get('/api/health', (_req, res) => {
     if (isHealthy()) res.json({ status: 'ok' });
     else res.status(503).json({ status: 'stalled' });

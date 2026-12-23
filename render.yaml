@@ -1,0 +1,37 @@
+# Render Blueprint: the web server on Render's free plan. The database is a free Supabase
+# project (Render's free database is deleted after 30 days). See "Put it online" in README.md.
+services:
+  - type: web
+    name: krikbuzz-live
+    runtime: node
+    plan: free
+    region: singapore
+    branch: feat/auth
+    # NODE_ENV=production makes npm skip the build tools, so they are asked for.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: AUTH_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        value: admin@krikbuzz.example
+      - key: ADMIN_PASSWORD
+        generateValue: true
+      # Supabase's session pooler address, with the database password. Entered in Render.
+      - key: DATABASE_URL
+        sync: false
+      # Supabase signs its certificate with its own authority: encrypt, without checking it.
+      - key: PGSSLMODE
+        value: no-verify
+      # Optional. Left empty, the AI is off and everything still works.
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: KEEP_AWAKE
+        value: "on"
+      - key: LOG_FORWARDED
+        value: "on"

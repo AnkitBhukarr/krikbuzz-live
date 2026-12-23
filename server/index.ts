@@ -53,6 +53,13 @@ console.log(
   `Krikbuzz Live is on http://localhost:${server.port} (${databaseUrl ? 'Postgres' : 'local PGlite'}, ${ai ? 'AI on' : 'AI off: no ANTHROPIC_API_KEY'})`,
 );
 
+// Render's free plan stops a server that has had no visitors for 15 minutes, and the match stops
+// with it until the next visitor wakes it, about a minute later. A request to our own public
+// address every 10 minutes counts as a visitor. Render gives 750 free hours a month, enough for
+// one server all month. RENDER_EXTERNAL_URL is set by Render.
+const keepAwake = process.env.KEEP_AWAKE === 'on' ? process.env.RENDER_EXTERNAL_URL : undefined;
+if (keepAwake) setInterval(() => void fetch(`${keepAwake}/api/health`).catch(() => {}), 10 * 60_000).unref();
+
 let stopping = false;
 async function shutDown() {
   if (stopping) return;

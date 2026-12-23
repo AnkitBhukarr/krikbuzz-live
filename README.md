@@ -44,12 +44,22 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | `ANTHROPIC_API_KEY` | none | Turns the AI on (Claude). Without it, everything still works: chat uses only our own rules, commentary and summaries are written by our code, and Ask answers the common questions. |
 | `AI_MODEL` | `claude-opus-5-5` | The Claude model to use |
 | `AI` | on | `off` turns the AI off even when a key is set |
+| `PGSSLMODE` | none | `no-verify` encrypts the database connection without checking its certificate (see below) |
+| `KEEP_AWAKE` | off | `on`, on Render: a request to our own address every 10 minutes, so the free plan doesn't stop the server |
 
 To check a new key or model, `node scripts/checkAi.ts` gives the AI each of its jobs once (a few cents) and prints what came back and whether our checks accept it.
 
 Before going live, `node scripts/warmAi.ts` writes the commentary for every scripted ball in advance (about 1,150 lines, a one-off cost of a few dollars), so fans see AI lines from the start. Like the server, when our checks refuse a line it saves the refusal instead, and that ball keeps our plain line. It skips every ball already saved, so running it again only retries the balls where the AI failed. To give refused balls another try, stop the server and delete their refusals: `DELETE FROM ai_texts WHERE value ? 'refused'`. Saved lines are never checked again, so a line saved before a change to the checks stays live. After changing the checks, stop the server, delete every saved line and refusal with `DELETE FROM ai_texts WHERE key LIKE 'commentary:%'`, then run `node scripts/warmAi.ts` again. The innings summaries are saved the same way: `DELETE FROM ai_texts WHERE key LIKE 'summary:%'` clears them, and the AI is asked again as each innings ends.
 
 Hosted Postgres usually needs an encrypted connection, and the `pg` library checks the database's certificate fully, even for `sslmode=require`. Some hosts, such as Aiven, DigitalOcean and Supabase, sign it with their own certificate authority, and then the connection is refused. Either set `NODE_EXTRA_CA_CERTS` to the host's CA certificate file, so the check passes, or add `?sslmode=no-verify` to the URL, which encrypts without checking. While the database can't be reached, the server logs the error and tries again every 2 seconds.
+
+## Put it online
+
+`render.yaml` sets up the server on Render's free plan (Singapore), with the database on Supabase's free plan, which, unlike Render's, is not deleted after 30 days.
+
+1. On Supabase, make a project in Southeast Asia (Singapore) and keep its database password. Under Connect, copy the **Session pooler** address (Render can't reach Supabase's direct address, which is IPv6 only) and put the password in it.
+2. On Render, choose New, then Blueprint, and pick this repository. Paste the address as `DATABASE_URL`. `ANTHROPIC_API_KEY` can stay empty. Render makes `AUTH_SECRET` and the admin password (`admin@krikbuzz.example`), which you can read in the service's Environment page.
+3. Each push to `feat/auth` deploys again.
 
 ## Check it
 
