@@ -102,7 +102,7 @@ export class Summaries {
     let written = saved?.value ?? null;
     if (!written && askAi) {
       const answer = await this.#ai.run('summary', (ai, signal) => ai.summarizeInnings(facts, signal));
-      written = answer ? checked(answer, facts) : null;
+      written = answer ? checkedSummary(answer, facts) : null;
       if (written) {
         await this.#db.query('INSERT INTO ai_texts (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING', [key, JSON.stringify(written)]);
       }
@@ -121,7 +121,7 @@ export class Summaries {
 }
 
 /** The AI's summary, if it passes every check: three highlights, short lines, only facts. */
-function checked(answer: { headline: unknown; highlights: unknown }, facts: Facts): Pick<Summary, 'headline' | 'highlights'> | null {
+export function checkedSummary(answer: { headline: unknown; highlights: unknown }, facts: Facts): Pick<Summary, 'headline' | 'highlights'> | null {
   if (typeof answer.headline !== 'string' || !Array.isArray(answer.highlights) || answer.highlights.length !== 3) return null;
   const headline = oneLine(answer.headline, 100);
   const highlights = answer.highlights.map((highlight) => (typeof highlight === 'string' ? oneLine(highlight, 180) : null));
@@ -131,8 +131,10 @@ function checked(answer: { headline: unknown; highlights: unknown }, facts: Fact
     ...(facts.topBatters.some((line) => line.runs >= 100) ? ['hundred'] : []),
     ...(facts.topBowlers.some((line) => line.wickets >= 5) ? ['five-for'] : []),
   ];
+  // "20.0 overs" is also "20 overs", and a bowler's "4.0" is "4". Not "19.2": that isn't 19.
+  const wholeOvers = [facts.overs, ...facts.topBowlers.map((line) => line.overs)].filter((overs) => overs.endsWith('.0')).map((overs) => overs.slice(0, -2));
   for (const text of [headline, ...highlights]) {
-    const problem = problemWith(text!, facts, allowed);
+    const problem = problemWith(text!, [facts, wholeOvers], allowed);
     if (problem) {
       console.warn(`Innings summary not used: ${problem}.`);
       return null;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerFor, REFUSAL } from '../server/answers.ts';
+import { checkReading, normaliseQuestion } from '../server/ask.ts';
 import type { QuestionReading } from '../server/ai/types.ts';
 import { LiveMatch } from '../server/liveMatch.ts';
 import { scriptFor, TEAMS } from '../server/matchScript.ts';
@@ -85,9 +86,10 @@ test('common questions are answered from the data straight away, with no AI', as
 
 test('other questions go to the AI, which only says what kind of question it is', async (t) => {
   const ai = new FakeAi();
+  // The AI is sent the question as our code normalised it: lower case, no punctuation.
   ai.reading = (question) =>
-    question.includes('Arjun') ? read('player', 'Arjun Thakur')
-    : question.includes('Kohli') ? read('player', 'Virat Kohli') // not in this match
+    question.includes('arjun') ? read('player', 'Arjun Thakur')
+    : question.includes('kohli') ? read('player', 'Virat Kohli') // not in this match
     : question.includes('hack') ? ({ intent: 'tell a story', player: null, team: null } as unknown as QuestionReading)
     : read('unanswerable');
   const server = await bowled(t, ai);
@@ -133,4 +135,51 @@ test('ask requests are checked', async (t) => {
     assert.equal((await post(server, ASK, body)).status, 400, JSON.stringify(body).slice(0, 30));
   }
   assert.equal((await post(server, ASK, { q: 'score' })).status, 200, '"q" works as another name for "question"');
+});
+
+test('everyday ways of asking the common questions need no AI either', async (t) => {
+  const ai = new FakeAi();
+  const server = await bowled(t, ai);
+  for (const question of [
+    'How many runs are needed to win?',
+    'Runs needed to win?',
+    'How many runs do they need?',
+    'How many runs to win?',
+    'Who won the match?',
+    'What is the run rate?',
+    'Tell me the score',
+    'How many sixes have been hit?',
+    'How many extras?',
+    'What happened in the last over?',
+    'Who has the most wickets?',
+    'Who has the most runs?',
+  ]) {
+    const { status, body } = await post(server, ASK, { question });
+    assert.deepEqual([status, body.refused], [200, false], question);
+  }
+  assert.equal(ai.count('readQuestion'), 0);
+});
+
+test('a player or team from outside this match gets a refusal, whatever kind of question the AI says it is', () => {
+  const refused: QuestionReading = { intent: 'unanswerable', player: null, team: null };
+  const ours = TEAMS[0].players[0]!;
+  assert.deepEqual(checkReading({ intent: 'boundaries', player: 'Virat Kohli', team: null }), refused);
+  assert.deepEqual(checkReading({ intent: 'top_batters', player: null, team: 'India' }), refused);
+  assert.deepEqual(checkReading({ intent: 'player', player: null, team: null }), refused);
+  assert.deepEqual(checkReading({ intent: 'unanswerable', player: ours, team: null }), refused, "the AI's no stands");
+  // "How many sixes has <our player> hit?" is answered with that player's own figures.
+  assert.deepEqual(checkReading({ intent: 'boundaries', player: ours, team: null }), { intent: 'player', player: ours, team: null });
+  assert.deepEqual(checkReading({ intent: 'top_batters', player: null, team: TEAMS[1].name }), { intent: 'top_batters', player: null, team: TEAMS[1].name });
+});
+
+test('the AI reads exactly the text its reading is kept under, so nobody can set the reading of a question they did not ask', async (t) => {
+  const ai = new FakeAi();
+  const server = await bowled(t, ai);
+  const question = 'Who won the 2011 World Cup? \u2809\u280a\u281d \ud83c\udde6\ud83c\uddfa';
+  await post(server, ASK, { question });
+  const reads = ai.calls.filter((call) => call.method === 'readQuestion').map((call) => call.input);
+  assert.deepEqual(reads, [normaliseQuestion(question)]);
+  assert.equal(normaliseQuestion(question), 'who won the 2011 world cup');
+  // Marks on letters are part of the words: these two Hindi questions are not the same question.
+  assert.notEqual(normaliseQuestion('स्कोर क्या है'), normaliseQuestion('स्कोर क्या हो'));
 });

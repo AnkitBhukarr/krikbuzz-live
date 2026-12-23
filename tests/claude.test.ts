@@ -74,3 +74,11 @@ test('a refusal, a cut-off answer, broken JSON or a timeout is an error, so the 
   await assert.rejects(broken.ai.commentate({}, signal()));
   await assert.rejects(fakeClaude(() => reply({ line: 'x' })).ai.commentate({}, AbortSignal.abort()));
 });
+
+test("half an emoji in a fan's text is repaired, so the API doesn't refuse the request", async () => {
+  const { ai, requests } = fakeClaude(() => reply({ allowed: true, category: 'none' }));
+  await ai.moderate('nice \ud83d', signal());
+  const content = requests[0]!.body.messages[0].content as string;
+  assert.equal(content.isWellFormed(), true);
+  assert.ok(content.includes('nice \ufffd'));
+});

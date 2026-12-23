@@ -11,7 +11,7 @@ import type { TokenUser, Tokens } from './tokens.ts';
 
 const MAX_QUESTION = 300;
 const NO_AI =
-  "Sorry, I can't answer that right now. Try asking about the score, the top scorer, a player's runs or a bowler's figures.";
+  "Sorry, I can't answer that right now. Try asking about the score, the chase, the top scorer or the best bowler.";
 
 const CAST = { teams: TEAMS.map((team) => team.name), players: TEAMS.flatMap((team) => team.players) };
 
@@ -20,15 +20,20 @@ const CAST = { teams: TEAMS.map((team) => team.name), players: TEAMS.flatMap((te
 const AT_THE_END = '(?: (?:so far|now|right now|currently|at the moment|in this match|in the match|of the match|today))?';
 const PATTERNS: [RegExp, Intent][] = [
   [`(?:who(?: is|s)? )?(?:the )?(?:top|highest|leading|best) (?:run )?(?:scorer|run getter|batter|batsman)`, 'top_batters'],
-  [`who(?: has)? (?:scored|made) (?:the )?most runs`, 'top_batters'],
+  [`who(?: has)? (?:scored|made|got|has) (?:the )?most runs`, 'top_batters'],
   [`(?:who(?: is|s)? )?(?:the )?(?:top|leading|best|highest) (?:wicket taker|wickettaker|bowler)`, 'top_bowlers'],
-  [`who(?: has)? (?:taken|took) (?:the )?most wickets`, 'top_bowlers'],
-  [`(?:what(?: is|s)? )?(?:the )?(?:current |live )?score`, 'score'],
+  [`who(?: has)? (?:taken|took|got|has) (?:the )?most wickets`, 'top_bowlers'],
+  [`(?:(?:what(?: is|s)?|tell me|give me) )?(?:the )?(?:current |live )?score`, 'score'],
+  [`(?:what(?: is|s)? )?(?:the )?(?:current )?run rate`, 'score'],
   [`how many wickets(?: have fallen| are down| down| have gone)?`, 'wickets'],
   [`(?:what(?: is|s)? )?(?:the )?(?:target|required run rate|required rate|asking rate)`, 'chase'],
-  [`(?:how many )?runs (?:are )?(?:needed|required|to win)`, 'chase'],
+  [`(?:how many )?runs (?:(?:are |do they )?(?:needed|required|need)(?: to win)?|to win)`, 'chase'],
+  [`how many (?:sixes|fours|boundaries)(?: have been (?:hit|scored))?`, 'boundaries'],
+  [`how many extras(?: have been (?:bowled|given))?`, 'extras'],
+  [`(?:what happened in )?(?:the )?last over`, 'last_over'],
   [`who(?: is|s)? (?:batting|bowling|at the crease|on strike)`, 'current_players'],
   [`who won(?: the)? (?:last|previous) (?:match|game)`, 'result'],
+  [`who won(?: the (?:match|game))?`, 'result'],
 ].map(([pattern, intent]) => [new RegExp(`^${pattern}${AT_THE_END}$`), intent as Intent]);
 
 export class Ask {
@@ -50,6 +55,8 @@ export class Ask {
     const wait = this.#questions.take(asker);
     if (wait > 0) return { status: 429, waitMs: wait, body: {} };
 
+    // The AI reads exactly this, and its reading is kept under it, so a reading is only ever
+    // shared by questions the AI could not have told apart.
     const key = normaliseQuestion(question);
     let reading = readingFromPattern(key) ?? this.#readings.get(key);
     if (!reading) {
@@ -59,7 +66,7 @@ export class Ask {
       this.#aiPerMinute.add(asker);
       this.#aiPerDay.add(asker);
 
-      const answer = await this.#ai.run('ask', (ai, signal) => ai.readQuestion(question, CAST, signal));
+      const answer = await this.#ai.run('ask', (ai, signal) => ai.readQuestion(key, CAST, signal));
       if (!answer) return { status: 200, body: { answer: NO_AI, refused: true, asOf: null } };
       reading = checkReading(answer);
       if (this.#readings.size >= 5_000) this.#readings.clear();
@@ -88,13 +95,16 @@ export function askRoutes(matches: Map<string, LiveMatch>, ask: Ask, tokens: Tok
   return router;
 }
 
-/** Lower case, "who's" as "whos", anything else that isn't a letter or digit as a space. */
+/**
+ * Lower case, "who's" as "whos", anything else that isn't a letter, a digit or a mark on a
+ * letter (as in Hindi: स्कोर) as a space.
+ */
 export function normaliseQuestion(question: string): string {
   return question
     .normalize('NFKC')
     .toLowerCase()
     .replace(/['\u2019]/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
     .slice(0, MAX_QUESTION);
 }
@@ -104,12 +114,21 @@ function readingFromPattern(key: string): QuestionReading | null {
   return found ? { intent: found[1], player: null, team: null } : null;
 }
 
+// About one player, these are answered with that player's own line: runs, balls, fours,
+// sixes, how they got out, and their bowling.
+const ABOUT_A_PLAYER: Intent[] = ['score', 'chase', 'wickets', 'boundaries', 'extras', 'current_players'];
+
 /** Only what we know survives: an intent from our list, and a player or team from this match. */
-function checkReading(reading: QuestionReading): QuestionReading {
+export function checkReading(reading: QuestionReading): QuestionReading {
+  const refused: QuestionReading = { intent: 'unanswerable', player: null, team: null };
   const intent = (INTENTS as readonly string[]).includes(reading.intent) ? reading.intent : 'unanswerable';
-  const player = CAST.players.includes(reading.player ?? '') ? reading.player : null;
-  const team = CAST.teams.includes(reading.team ?? '') ? reading.team : null;
-  if (intent === 'player' && !player) return { intent: 'unanswerable', player: null, team: null };
+  const player = reading.player || null;
+  const team = reading.team || null;
+  // A name that isn't in this match means the question is about someone else ("How many sixes
+  // has Virat Kohli hit?"). This match's numbers would be a wrong answer to it.
+  if ((player && !CAST.players.includes(player)) || (team && !CAST.teams.includes(team))) return refused;
+  if (intent === 'unanswerable' || (intent === 'player' && !player)) return refused;
+  if (player && ABOUT_A_PLAYER.includes(intent)) return { intent: 'player', player, team: null };
   return { intent, player, team };
 }
 

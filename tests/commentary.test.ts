@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { problemWith } from '../server/ai/checks.ts';
+import { numbersIn, problemWith } from '../server/ai/checks.ts';
 import { factsOf } from '../server/commentary.ts';
 import { scriptFor } from '../server/matchScript.ts';
-import { inningsFacts, plainSummary } from '../server/summaries.ts';
+import { checkedSummary, inningsFacts, plainSummary } from '../server/summaries.ts';
 import type { Ball } from '../shared/cricket.ts';
 import { FakeAi } from './fakeAi.ts';
 import { adminToken, db, get, launch, post, until, watch, type Server } from './helpers.ts';
@@ -124,4 +124,38 @@ test('each finished innings gets a headline and three highlights', async (t) => 
   const plain = plainSummary(facts);
   assert.ok(plain.headline.startsWith(`${facts.battingTeam} ${facts.score} in ${facts.overs} overs`));
   assert.equal(plain.highlights.length, 3);
+});
+
+test('numbers in words, names from outside the facts, and counts of earlier events are caught too', () => {
+  const facts = factsOf(FOUR);
+  const { striker } = facts;
+  assert.ok(!numbersIn(facts).has('11') && !numbersIn(facts).has('12'));
+  assert.equal(problemWith(`${striker} finds the rope, four more to ${facts.battingTeam}.`, facts), null, 'a four is in the facts');
+  for (const [text, why] of [
+    [`${striker} departs for eleven`, /eleven/],
+    ['A dozen off the over already', /dozen/],
+    [`Shades of Dhoni from ${striker}`, /Dhoni/],
+    [`A Dhoni-style finish from ${striker}`, /Dhoni/],
+    [`${striker} hits his second four of the over`, /second four/],
+    ['Beaten twice now', /twice/],
+  ] as const) {
+    assert.match(problemWith(text, facts) ?? 'accepted', why, text);
+  }
+});
+
+test('a summary may say 20 overs for 20.0, but not 19 for 19.2', () => {
+  const asBalls = (loop: number) =>
+    scriptFor(loop).deliveries.map((delivery, index) => ({ type: 'ball' as const, matchId: 'demo', seq: index + 1, loop, at: '2026-12-01T00:00:00.000Z', ...delivery }));
+  const innings = [0, 1, 2, 3, 4].flatMap((loop) => [1, 2].map((number) => inningsFacts(asBalls(loop).filter((ball) => ball.innings === number))));
+  const say = (facts: (typeof innings)[number], overs: string) => ({
+    headline: `${facts.battingTeam} made ${facts.score} in ${overs} overs`,
+    highlights: plainSummary(facts).highlights,
+  });
+
+  const full = innings.find((facts) => facts.overs === '20.0')!;
+  assert.notEqual(checkedSummary(say(full, '20'), full), null);
+  const short = innings.find((facts) => !facts.overs.endsWith('.0') && !numbersIn(facts).has(facts.overs.split('.')[0]!))!;
+  assert.equal(checkedSummary(say(short, short.overs.split('.')[0]!), short), null);
+  // A headline in title case reads as a list of names, and names must be in the facts.
+  assert.equal(checkedSummary({ ...say(full, '20'), headline: `${full.battingTeam} Post ${full.score}` }, full), null);
 });

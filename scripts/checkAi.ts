@@ -1,14 +1,15 @@
 // Gives the AI each of its four jobs once and prints what came back, how long it took, and
 // whether our checks accept it. Run it after setting a new key or model, before the site
-// depends on it. It makes 5 small calls, which cost a few cents. It needs ANTHROPIC_API_KEY,
+// depends on it. It makes 6 small calls, which cost a few cents. It needs ANTHROPIC_API_KEY,
 // and AI_MODEL if the site sets one.
 //
 //   node scripts/checkAi.ts
 import { ClaudeAi } from '../server/ai/claude.ts';
 import { oneLine, problemWith } from '../server/ai/checks.ts';
+import { checkReading, normaliseQuestion } from '../server/ask.ts';
 import { factsOf } from '../server/commentary.ts';
 import { TEAMS, scriptFor } from '../server/matchScript.ts';
-import { inningsFacts } from '../server/summaries.ts';
+import { checkedSummary, inningsFacts } from '../server/summaries.ts';
 import type { Ball } from '../shared/cricket.ts';
 
 if (!process.env.ANTHROPIC_API_KEY) throw new Error('Set ANTHROPIC_API_KEY first');
@@ -54,13 +55,20 @@ await check('commentary on a wicket', (signal) => ai.commentate(facts, signal), 
   const problem = problemWith(line, facts);
   return problem && `our checks would not use it: ${problem}`;
 });
-await check('reading a question', (signal) => ai.readQuestion('how many sixes have been hit so far?', cast, signal), (answer) =>
-  answer.intent === 'boundaries' ? null : 'expected the intent "boundaries"',
+// The server sends the AI the question as it normalised it, so this does too.
+const ours = TEAMS[0].players[0]!;
+const question = normaliseQuestion(`How has ${ours} batted today?`);
+await check('reading a question', (signal) => ai.readQuestion(question, cast, signal), (answer) =>
+  checkReading(answer).player === ours ? null : `expected it to name ${ours}, as listed`,
+);
+const outsider = normaliseQuestion('How many sixes has Virat Kohli hit?');
+await check('a question about another player', (signal) => ai.readQuestion(outsider, cast, signal), (answer) =>
+  checkReading(answer).intent === 'unanswerable' ? null : 'expected a refusal: he is not in this match',
 );
 const innings = inningsFacts(balls.filter((ball) => ball.innings === 1));
 await check('innings summary', (signal) => ai.summarizeInnings(innings, signal), (answer) =>
-  answer.highlights.length === 3 ? null : 'expected 3 highlights',
+  checkedSummary(answer, innings) ? null : 'our checks would not use it (the reason is printed above)',
 );
 
-console.log(failed === 0 ? '\nAll five worked.' : `\n${failed} of 5 did not. The site still works: those features use their fallback.`);
+console.log(failed === 0 ? '\nAll six worked.' : `\n${failed} of 6 did not. The site still works: those features use their fallback.`);
 process.exitCode = failed === 0 ? 0 : 1;
