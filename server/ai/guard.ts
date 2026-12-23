@@ -7,10 +7,11 @@ const TIMEOUT_MS: Record<Purpose, number> = { moderation: 8_000, commentary: 8_0
 
 /**
  * The most calls per day, for each purpose. The site is public until 31 January, so the bill
- * must have a ceiling whatever visitors do. Commentary is the biggest, but every scripted ball
- * is written once and then reused, so after the first day it hardly calls at all.
+ * must have a ceiling whatever visitors do: with Claude Opus 5.5, about $5 a day if someone
+ * used up every limit. Commentary needs about 1,150 calls once (scripts/warmAi.ts does them
+ * ahead of time); after that every line is reused. Past a limit, features use their fallback.
  */
-const DAILY_CALLS: Record<Purpose, number> = { moderation: 3_000, commentary: 3_000, ask: 1_000, summary: 100 };
+const DAILY_CALLS: Record<Purpose, number> = { moderation: 1_000, commentary: 1_500, ask: 300, summary: 50 };
 
 /** After this many failures in a row, the AI is left alone for a minute. */
 const FAILURES_TO_PAUSE = 3;
