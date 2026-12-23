@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url';
 import compression from 'compression';
 import express, { type ErrorRequestHandler, type Express } from 'express';
 import { authRoutes, refuse, requireAdmin, requireUser } from './auth.ts';
+import { askRoutes, type Ask } from './ask.ts';
 import { chatRoutes, type Chat } from './chat.ts';
 import type { LiveMatch } from './liveMatch.ts';
 import { parseSince } from './parseSince.ts';
@@ -22,6 +23,7 @@ export interface AppParts {
   tokens: Tokens;
   predictions: Predictions;
   chat: Chat;
+  ask: Ask;
   /** False once the match has stopped, so the host can restart us. */
   isHealthy: () => boolean;
   /** How many proxies stand between visitors and us. Hosts have one. */
@@ -30,7 +32,7 @@ export interface AppParts {
 
 /** The HTTP side of the server. */
 export function createApp(parts: AppParts): Express {
-  const { matches, simulators, users, tokens, predictions, chat, isHealthy } = parts;
+  const { matches, simulators, users, tokens, predictions, chat, ask, isHealthy } = parts;
   const app = express();
   app.disable('x-powered-by');
   // Without this, every visitor would seem to come from the host's proxy, and the limits per
@@ -69,6 +71,7 @@ export function createApp(parts: AppParts): Express {
 
   app.use('/api/matches', predictionRoutes(matches, predictions, tokens));
   app.use('/api/matches', chatRoutes(matches, chat, tokens));
+  app.use('/api/matches', askRoutes(matches, ask, tokens));
 
   // Admins only. Bowls balls straight away, for example to finish an over during a demo. It
   // can only add balls, never pause or rewind the match, so the demo stays live whatever an

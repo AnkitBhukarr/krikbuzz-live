@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Ball } from '../shared/cricket.ts';
 import { AiGuard } from './ai/guard.ts';
+import { Ask } from './ask.ts';
 import type { MatchAi } from './ai/types.ts';
 import { createApp } from './app.ts';
 import { readEmail } from './auth.ts';
@@ -91,6 +92,7 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     tokens: new Tokens(authSecret),
     predictions,
     chat,
+    ask: new Ask(guard),
     isHealthy,
     trustProxy,
   });

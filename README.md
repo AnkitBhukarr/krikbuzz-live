@@ -64,17 +64,18 @@ The load test needs the server running. It connects 50 fans for 30 seconds and c
 | `POST /api/auth/login` `{ email, password }` | `200 { "token", "user" }`, or 401 for a wrong email or password. After 10 wrong passwords in 15 minutes, that account gets 429 for a while, and so does a network after 50. |
 | `GET /api/auth/me` | `{ "user": { "id", "name", "role" } }` for a valid token, otherwise 401 |
 | `POST /api/matches/:id/simulate` `{ balls }` | Admins only: bowls `balls` balls now (1 to 60, default 1) and returns them as `{ "balls": [...] }`. 401 without a valid token, 403 for a fan. |
-
 | `POST /api/matches/:id/predictions` `{ innings, over, bucket }` | `201 { "prediction": { "id", "loop", "innings", "over", "bucket", "status", "overRuns", "points", ... } }`. `bucket` is `0-5`, `6-10` or `11+`. 409 once the over has started (with `next`, the over you can predict now), and 409 for a second prediction for the same over. Needs a token. |
 | `GET /api/matches/:id/predictions` | `{ "buckets", "next", "predictions" }`: the over open for predictions, and your newest 50 if you send a token |
 | `GET /api/matches/:id/leaderboard?limit=` | `{ "leaderboard": [{ "rank", "userId", "name", "points", "predictions", "exact", "close" }], "me" }`, best first. Everyone who has predicted is on it, from their first prediction. `limit` defaults to 500. `me` is your row if you send a token. |
-
 | `POST /api/matches/:id/chat` `{ text }` | `201 { "message": { "id", "matchId", "user": { "id", "name" }, "text", "createdAt" } }`. 400 for empty text or more than 280 characters, 429 after 5 messages in 10 seconds, 422 `{ "error", "category" }` when moderation blocks it. Needs a token. `message` works as another name for `text`. |
 | `GET /api/matches/:id/chat?since=<id>` | `{ "messages": [...] }`: the newest 50 after message `since`, oldest first |
+| `POST /api/matches/:id/ask` `{ question }` | `200 { "answer", "refused", "asOf": { "seq", "innings", "overs" } }`. No token needed. `refused` is true when the match data can't answer the question. `asOf` is the ball the answer is up to date with. 400 for an empty question or more than 300 characters, 429 after 30 questions a minute, or 10 a minute that need the AI. |
 
 Send the token as `Authorization: Bearer <token>`. A token lasts 7 days. Every 429 says when to try again, in a `Retry-After` header and a `retryAfter` field, in seconds.
 
 **Chat moderation.** Our own rules come first: swear words and abuse in English and Hinglish (including spellings like "fuuuck" or "1d10t"), insults aimed at someone ("you idiot"), threats, links, phone numbers and emails. They answer instantly and work without AI. Then the AI judges what is left. If it hasn't answered within 1.5 seconds, the message is shown, and taken down again (`"type": "chat-removed"`) if the AI then blocks it. Every message counts toward the limit, blocked or not. Criticising the cricket is fine; abuse aimed at people is not.
+
+**Ask the match.** Common questions (the top scorer, the score, wickets, who is batting, the chase, who won the last match) are matched by patterns and answered without AI. For any other question, the AI only picks which kind of question it is, from a fixed list, and which player or team it names. Our code checks the name against the match's players, then writes the answer from the scorecard, so every number in an answer comes from the stored balls. A question that fits no kind, or names someone not in this match, gets a fixed refusal.
 
 **Predictions.** `over` counts from 0, like the balls: over 0 is the first over. You can predict any over that hasn't started, of the match being played or the next one. An over locks the moment its first ball is sent to fans. After its last ball, each prediction gets 10 points for the right bucket and 3 for the bucket next to it, either side: if the over made 8 runs, both `0-5` and `11+` get 3. Runs include extras. An over that is never bowled, because the innings ended first, is marked `void` and scores nothing. The leaderboard adds up every playing of the match.
 
