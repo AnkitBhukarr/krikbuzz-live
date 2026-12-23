@@ -18,16 +18,20 @@ interface Prediction {
 interface Props {
   balls: Ball[];
   leaders: Leader[];
+  /** Whether the leaderboard has arrived. */
+  joined: boolean;
   session: Session | null;
   onSignIn: () => void;
   onSignedOut: () => void;
 }
 
 /** Pick the runs for the next over, see how your picks did, and the leaderboard. */
-export function Predict({ balls, leaders, session, onSignIn, onSignedOut }: Props) {
+export function Predict({ balls, leaders, joined, session, onSignIn, onSignedOut }: Props) {
   const last = balls.at(-1);
   const next = nextOver(last);
   const [mine, setMine] = useState<Prediction[]>([]);
+  // From the server: the list holds only the newest 50, the total counts every prediction.
+  const [total, setTotal] = useState<number | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -35,12 +39,17 @@ export function Predict({ balls, leaders, session, onSignIn, onSignedOut }: Prop
   const overDone = last ? `${last.seq}` : '';
   const scoringDue = last ? last.isLegal && last.ball === 6 : false;
   useEffect(() => {
-    if (!session) return setMine([]);
+    if (!session) {
+      setMine([]);
+      return setTotal(null);
+    }
     let current = true;
     const timer = setTimeout(
       () =>
-        void call<{ predictions: Prediction[] }>('/api/matches/demo/predictions', { token: session.token }).then((answer) => {
-          if (current && answer.ok) setMine(answer.body.predictions ?? []);
+        void call<{ predictions: Prediction[]; points: number }>('/api/matches/demo/predictions', { token: session.token }).then((answer) => {
+          if (!current || !answer.ok) return;
+          setMine(answer.body.predictions ?? []);
+          setTotal(answer.body.points ?? null);
         }),
       scoringDue ? 1_500 : 0,
     );
@@ -61,6 +70,7 @@ export function Predict({ balls, leaders, session, onSignIn, onSignedOut }: Prop
 
   async function pick(bucket: Bucket) {
     if (!session) return onSignIn();
+    if (busy || picked) return;
     setBusy(true);
     const answer = await call<{ prediction: Prediction; next: unknown }>('/api/matches/demo/predictions', {
       method: 'POST',
@@ -75,7 +85,7 @@ export function Predict({ balls, leaders, session, onSignIn, onSignedOut }: Prop
     else setResult(answer.body.error ?? 'Your prediction was not saved. Please try again.');
   }
 
-  const points = mine.reduce((sum, one) => sum + (one.points ?? 0), 0);
+  const points = total ?? mine.reduce((sum, one) => sum + (one.points ?? 0), 0);
   return (
     <>
       <div className="predict">
@@ -90,8 +100,10 @@ export function Predict({ balls, leaders, session, onSignIn, onSignedOut }: Prop
               key={bucket}
               type="button"
               aria-pressed={picked?.bucket === bucket}
-              disabled={busy || (picked !== undefined && picked.bucket !== bucket)}
-              onClick={() => (picked ? undefined : void pick(bucket))}
+              // The pressed bucket never disables itself, so keyboard focus stays on it.
+              aria-disabled={busy}
+              disabled={picked !== undefined && picked.bucket !== bucket}
+              onClick={() => void pick(bucket)}
             >
               {bucket}
               <span>runs</span>
@@ -128,7 +140,7 @@ export function Predict({ balls, leaders, session, onSignIn, onSignedOut }: Prop
       <div className="leaders">
         <h3>Leaderboard</h3>
         {leaders.length === 0 ? (
-          <p className="empty">No predictions yet. Be the first!</p>
+          <p className="empty">{joined ? 'No predictions yet. Be the first!' : 'Loading the leaderboard…'}</p>
         ) : (
           <table>
             <caption className="visually-hidden">Top fans by points</caption>

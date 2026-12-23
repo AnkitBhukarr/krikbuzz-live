@@ -4,29 +4,34 @@ import type { ChatMessage } from '../extras.ts';
 
 interface Props {
   messages: ChatMessage[];
+  /** Whether recent chat has arrived. */
+  joined: boolean;
+  /** Whether the Chat tab is the one showing, on phones. */
+  shown: boolean;
   session: Session | null;
   onSignIn: () => void;
   onSignedOut: () => void;
   onSent: (message: ChatMessage) => void;
 }
 
-export function Chat({ messages, session, onSignIn, onSignedOut, onSent }: Props) {
+export function Chat({ messages, joined, shown, session, onSignIn, onSignedOut, onSent }: Props) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const list = useRef<HTMLOListElement>(null);
   const atBottom = useRef(true);
 
-  // Keep the newest message in view, unless the fan has scrolled up to read.
+  // Keep the newest message in view, unless the fan has scrolled up to read. A hidden tab can't
+  // be scrolled, so this happens again when the tab is shown.
   useLayoutEffect(() => {
     if (list.current && atBottom.current) list.current.scrollTop = list.current.scrollHeight;
-  }, [messages]);
+  }, [messages, shown]);
 
   async function send(event: FormEvent) {
     event.preventDefault();
     if (!session) return onSignIn();
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed || busy) return;
     setBusy(true);
     setError(null);
     const answer = await call<{ message: ChatMessage }>('/api/matches/demo/chat', { method: 'POST', token: session.token, body: { text: trimmed } });
@@ -44,7 +49,7 @@ export function Chat({ messages, session, onSignIn, onSignedOut, onSent }: Props
   return (
     <div className="chat">
       {messages.length === 0 ? (
-        <p className="empty">No messages yet. Say hello!</p>
+        <p className="empty">{joined ? 'No messages yet. Say hello!' : 'Loading chat…'}</p>
       ) : (
         <ol
           className="chat-list"
@@ -76,7 +81,8 @@ export function Chat({ messages, session, onSignIn, onSignedOut, onSent }: Props
           placeholder={session ? 'Say something…' : 'Log in to chat'}
           disabled={!session}
         />
-        <button type="submit" className="primary" disabled={busy || (session !== null && text.trim() === '')}>
+        {/* Not disabled: a button that disables itself after sending loses keyboard focus. */}
+        <button type="submit" className="primary" aria-disabled={busy || (session !== null && text.trim() === '')}>
           {session ? 'Send' : 'Log in'}
         </button>
       </form>

@@ -55,8 +55,13 @@ export function useSession() {
   const [session, setSession] = useState<Session | null>(saved);
 
   const change = useCallback((next: Session | null) => {
-    if (next) localStorage.setItem(KEY, JSON.stringify(next));
-    else localStorage.removeItem(KEY);
+    // Where the browser blocks site storage, this throws. The session then lasts for this visit.
+    try {
+      if (next) localStorage.setItem(KEY, JSON.stringify(next));
+      else localStorage.removeItem(KEY);
+    } catch {
+      // nothing to do
+    }
     setSession(next);
   }, []);
 

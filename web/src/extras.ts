@@ -39,9 +39,22 @@ export interface Extras {
   chat: ChatMessage[];
   leaders: Leader[];
   summaries: Summary[];
+  /** Whether the socket has sent what a joining page gets. Until then, empty lists mean "loading". */
+  joined: boolean;
 }
 
-export const NO_EXTRAS: Extras = { lines: {}, chat: [], leaders: [], summaries: [] };
+export const NO_EXTRAS: Extras = { lines: {}, chat: [], leaders: [], summaries: [], joined: false };
+
+/**
+ * The summaries to show while match `loop` is played: its own, or the last match's until it
+ * has one. The summary of the innings that ends a match arrives after the next match has
+ * started, so without this it would be gone before anyone could read it.
+ */
+export function summariesFor(summaries: Summary[], loop: number): { summaries: Summary[]; lastMatch: boolean } {
+  const thisMatch = summaries.filter((summary) => summary.loop === loop);
+  if (thisMatch.length > 0) return { summaries: thisMatch, lastMatch: false };
+  return { summaries: summaries.filter((summary) => summary.loop === loop - 1), lastMatch: true };
+}
 
 /**
  * Add one message from the socket. A page that reconnects is sent recent chat, every line and
@@ -64,8 +77,8 @@ export function withExtra(extras: Extras, message: { type: string; [key: string]
     }
     case 'chat-removed':
       return { ...extras, chat: extras.chat.filter((other) => other.id !== message.id) };
-    case 'leaderboard':
-      return { ...extras, leaders: message.top as Leader[] };
+    case 'leaderboard': // the first thing a joining page is sent
+      return { ...extras, leaders: message.top as Leader[], joined: true };
     case 'summary': {
       const { type: _type, matchId: _matchId, ...summary } = message as unknown as Summary & { type: string; matchId: string };
       const others = extras.summaries.filter((other) => other.loop !== summary.loop || other.innings !== summary.innings);

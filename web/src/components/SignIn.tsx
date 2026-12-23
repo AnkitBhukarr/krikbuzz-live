@@ -4,6 +4,7 @@ import { call, type Session } from '../api.ts';
 /** Log in or create an account, in a dialog the browser keeps keyboard focus inside. */
 export function SignIn({ open, onClose, onSignedIn }: { open: boolean; onClose: () => void; onSignedIn: (session: Session) => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const form = useRef<HTMLFormElement>(null);
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -11,11 +12,18 @@ export function SignIn({ open, onClose, onSignedIn }: { open: boolean; onClose: 
   useEffect(() => {
     const element = dialog.current;
     if (open && !element?.open) element?.showModal();
-    if (!open && element?.open) element.close();
+    if (!open) {
+      if (element?.open) element.close();
+      // On a shared phone, the next person must not find the last person's email and password.
+      form.current?.reset();
+      setMode('login');
+      setError(null);
+    }
   }, [open]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setBusy(true);
     setError(null);
     const answer = await call<Session>(`/api/auth/${mode}`, { method: 'POST', body: Object.fromEntries(new FormData(event.currentTarget)) });
@@ -31,7 +39,7 @@ export function SignIn({ open, onClose, onSignedIn }: { open: boolean; onClose: 
 
   return (
     <dialog ref={dialog} className="sign-in" aria-labelledby="sign-in-title" onClose={onClose}>
-      <form onSubmit={submit}>
+      <form ref={form} onSubmit={submit}>
         <h2 id="sign-in-title">{mode === 'login' ? 'Log in' : 'Create an account'}</h2>
         {mode === 'signup' && (
           <label>
@@ -52,7 +60,8 @@ export function SignIn({ open, onClose, onSignedIn }: { open: boolean; onClose: 
             {error}
           </p>
         )}
-        <button type="submit" className="primary" disabled={busy}>
+        {/* Not disabled while busy: a button that disables itself loses keyboard focus. */}
+        <button type="submit" className="primary" aria-disabled={busy}>
           {busy ? 'Please wait…' : mode === 'login' ? 'Log in' : 'Sign up'}
         </button>
         <p className="switch">

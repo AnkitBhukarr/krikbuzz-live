@@ -5,7 +5,7 @@ import { scriptFor } from '../server/matchScript.ts';
 import type { LeaderRow } from '../server/predictions.ts';
 import type { Ball } from '../shared/cricket.ts';
 import { bucketFor, pointsFor } from '../shared/predictions.ts';
-import { adminToken, get, launch, post, signUp, troubledDb, until, watch, type Server } from './helpers.ts';
+import { adminToken, db, get, launch, post, signUp, troubledDb, until, watch, type Server } from './helpers.ts';
 
 const PREDICT = '/api/matches/demo/predictions';
 
@@ -237,4 +237,21 @@ test('an over scored while the leaderboard is being loaded shows its points, liv
 
   assert.equal(pushed()[1]!.top[0]!.points, 10);
   assert.equal((await get(server, '/api/matches/demo/leaderboard', fan.token)).body.me.points, 10);
+});
+
+test("a fan's points count every prediction, though the list holds only the newest 50", async (t) => {
+  const first = await launch(t, 60_000);
+  const fan = await signUp(first);
+  await first.stop();
+  // 60 scored predictions of 10 points each, over two playings of the match.
+  await db.query(
+    `INSERT INTO predictions (match_id, match_loop, innings, over_no, user_id, bucket, status, over_runs, points)
+     SELECT 'demo', n / 40, 1 + (n / 20) % 2, n % 20, $1, '0-5', 'scored', 3, 10 FROM generate_series(0, 59) AS n`,
+    [fan.user.id],
+  );
+  const server = await launch(t, 60_000);
+  const { body } = await get(server, PREDICT, fan.token);
+  assert.equal(body.predictions.length, 50);
+  assert.equal(body.points, 600);
+  assert.equal((await get(server, '/api/matches/demo/leaderboard', fan.token)).body.me.points, 600, 'the same as the leaderboard');
 });

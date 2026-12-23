@@ -23,6 +23,8 @@ h1, h2, h3 { font-family: var(--display); font-weight: 700; line-height: 1.1; }
 ol, dl { list-style: none; padding: 0; }
 button { font: inherit; color: inherit; cursor: pointer; }
 :focus-visible { outline: 3px solid var(--four); outline-offset: 2px; }
+/* The usual ring is too dark to see on the dark header. */
+.masthead :focus-visible { outline-color: var(--chalk); }
 
 .visually-hidden {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -154,6 +156,8 @@ tbody small { display: block; font-size: 0.8125rem; color: var(--ink-soft); }
 .primary { min-height: 2.75rem; padding: 0 1.1rem; border: 0; border-radius: 4px; background: var(--board); color: var(--chalk); font-weight: 600; }
 button:disabled { cursor: default; }
 .primary:disabled { opacity: 0.55; }
+/* Buttons that must keep keyboard focus while they can't be used say so this way instead. */
+button[aria-disabled='true'] { cursor: default; opacity: 0.55; }
 input {
   width: 100%; min-height: 2.75rem; padding: 0 0.75rem; border: 1px solid #8fa39b; border-radius: 4px;
   font: inherit; background: #fff; color: var(--ink);
@@ -215,7 +219,7 @@ label { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.9375rem; }
 .suggestions { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0.75rem 0; }
 .suggestions button { min-height: 2.25rem; padding: 0 0.75rem; border: 1px solid var(--line); border-radius: 1.2rem; background: var(--paper); font-size: 0.875rem; }
 .ask-answer { min-height: 3rem; }
-.ask-answer .asked { font-size: 0.875rem; color: var(--ink-soft); }
+.ask-answer .asked { font-size: 0.875rem; color: var(--ink-soft); overflow-wrap: anywhere; }
 .ask-answer p[data-refused] { font-weight: 600; }
 .ask-answer p[data-refused='true'] { color: var(--ink-soft); }
 .ask-note { margin-top: 0.75rem; font-size: 0.8125rem; color: var(--ink-soft); }

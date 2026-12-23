@@ -9,6 +9,7 @@ import { Scoreboard } from './components/Scoreboard.tsx';
 import { Scorecard } from './components/Scorecard.tsx';
 import { SignIn } from './components/SignIn.tsx';
 import { Summaries } from './components/Summaries.tsx';
+import { summariesFor } from './extras.ts';
 import type { Connection } from './liveFeed.ts';
 import { useLiveFeed } from './useLiveFeed.ts';
 
@@ -34,7 +35,7 @@ export function App() {
   const innings = useMemo(() => buildScorecard(balls), [balls]);
   const [tab, setTab] = useState<TabId>('balls');
   const [signingIn, setSigningIn] = useState(false);
-  const loop = balls.at(-1)?.loop;
+  const summaries = summariesFor(extras.summaries, balls.at(-1)?.loop ?? 0);
 
   // A fan who has scrolled down and changes tab should see the top of the new tab, not its middle.
   // On phones the tabs stay stuck to the top of the screen, so the top of a tab is just below them.
@@ -130,16 +131,24 @@ export function App() {
               <BallFeed balls={balls} lines={extras.lines} />
             </Panel>
             <Panel id="predict" title="Predictions" className="play" selected={tab} showTitle>
-              <Predict balls={balls} leaders={extras.leaders} session={session} onSignIn={signIn} onSignedOut={signedOut} />
+              <Predict balls={balls} leaders={extras.leaders} joined={extras.joined} session={session} onSignIn={signIn} onSignedOut={signedOut} />
             </Panel>
             <Panel id="chat" title="Chat" className="chat-panel" selected={tab} showTitle>
-              <Chat messages={extras.chat} session={session} onSignIn={signIn} onSignedOut={signedOut} onSent={(message) => addExtra({ type: 'chat', ...message })} />
+              <Chat
+                messages={extras.chat}
+                joined={extras.joined}
+                shown={tab === 'chat'}
+                session={session}
+                onSignIn={signIn}
+                onSignedOut={signedOut}
+                onSent={(message) => addExtra({ type: 'chat', ...message })}
+              />
             </Panel>
             <Panel id="ask" title="Ask the match" className="ask-panel" selected={tab} showTitle>
               <Ask session={session} />
             </Panel>
             <Panel id="scorecard" title="Scorecard" className="card" selected={tab}>
-              <Summaries summaries={extras.summaries.filter((summary) => summary.loop === loop)} />
+              <Summaries summaries={summaries.summaries} lastMatch={summaries.lastMatch} />
               <Scorecard innings={innings} />
             </Panel>
           </div>

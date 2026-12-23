@@ -112,6 +112,15 @@ export class Predictions {
     );
   }
 
+  /** A fan's points from every prediction for a match, as the leaderboard counts them. */
+  async pointsOf(matchId: string, userId: number): Promise<number> {
+    const [row] = await this.#db.query<{ points: number }>(
+      'SELECT COALESCE(SUM(points), 0)::int AS points FROM predictions WHERE match_id = $1 AND user_id = $2',
+      [matchId, userId],
+    );
+    return row?.points ?? 0;
+  }
+
   /** Everyone who has predicted on this match, best first. */
   async leaderboard(matchId: string): Promise<LeaderRow[]> {
     const board = this.#boards.get(matchId);
@@ -250,6 +259,7 @@ export function predictionRoutes(matches: Map<string, LiveMatch>, predictions: P
       buckets: BUCKETS,
       next: nextOver(match.last),
       predictions: user ? await predictions.mine(match.id, user.id) : [],
+      points: user ? await predictions.pointsOf(match.id, user.id) : 0,
     });
   });
 

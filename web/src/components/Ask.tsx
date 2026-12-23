@@ -43,7 +43,7 @@ export function Ask({ session }: { session: Session | null }) {
 
   // Voice: the browser's own speech recognition, where it has one (Chrome, Edge, Safari).
   function listen() {
-    if (!Recognizer) return;
+    if (!Recognizer || busy || listening) return;
     const recognizer = new Recognizer();
     recognizer.lang = 'en-IN';
     recognizer.onresult = (event) => {
@@ -72,7 +72,7 @@ export function Ask({ session }: { session: Session | null }) {
             Ask
           </button>
           {Recognizer && (
-            <button type="button" onClick={listen} disabled={busy || listening} aria-pressed={listening}>
+            <button type="button" onClick={listen} aria-disabled={busy || listening} aria-pressed={listening}>
               {listening ? 'Listening…' : 'Speak'}
             </button>
           )}
@@ -83,7 +83,8 @@ export function Ask({ session }: { session: Session | null }) {
           <button
             key={suggestion}
             type="button"
-            disabled={busy}
+            // Not disabled while busy: a button that disables itself loses keyboard focus.
+            aria-disabled={busy}
             onClick={() => {
               setQuestion(suggestion);
               void ask(suggestion);
