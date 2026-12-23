@@ -12,17 +12,23 @@ const LOOKALIKE_LETTERS: Record<string, string> = {
   α: 'a', ε: 'e', ι: 'i', κ: 'k', ν: 'v', ο: 'o', ρ: 'p', τ: 't', υ: 'u', χ: 'x',
 };
 const LOOKALIKE_LETTER = new RegExp(`[${Object.keys(LOOKALIKE_LETTERS).join('')}]`, 'g');
+// Capitals that look Latin only as capitals: lower case, Cyrillic "Н" becomes "н", which doesn't.
+const LOOKALIKE_CAPITALS: Record<string, string> = { В: 'B', Н: 'H', М: 'M', Т: 'T', Β: 'B', Η: 'H', Μ: 'M', Ν: 'N' };
+const LOOKALIKE_CAPITAL = new RegExp(`[${Object.keys(LOOKALIKE_CAPITALS).join('')}]`, 'g');
 // Characters that show nothing (zero-width spaces, joiners, soft hyphens, format marks).
 // Put inside a word or a number, they could hide it.
 const HIDDEN = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 /**
  * Lower case, look-alike characters as letters, everything else that isn't a letter as a space.
- * Stars and invisible characters are dropped first, so "f*ck" and "fu\u200Bck" become one word.
+ * Accents, stars and invisible characters are dropped first, so "fück", "f*ck" and "fu\u200Bck"
+ * become one word.
  */
 export function normalise(text: string): string {
   return text
-    .normalize('NFKC')
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(LOOKALIKE_CAPITAL, (character) => LOOKALIKE_CAPITALS[character]!)
     .toLowerCase()
     .replace(HIDDEN, '')
     .replace(/\*/g, '')
@@ -47,12 +53,12 @@ const RULES: [RegExp, ModerationCategory][] = [
   [/\bs+l+u+t+/, 'harassment'],
   [/\bw+h+o+r+e+/, 'harassment'],
   [/\br+e+t+a+r+d+/, 'hate'],
-  [/\bf+a+g+o*t*s?\b/, 'hate'],
+  [/\bf+a+g+o*t*s?\b(?! end)/, 'hate'],
   [/\bn+i+g+(a+|e+r+)s?\b/, 'hate'],
   // Hindi and Hinglish abuse, as it is usually typed in English letters
   [/\bm+a+d+[ae]*r+c+h+o*d+/, 'harassment'],
-  [/\bb+h?[aeiy]*h?[aeiy]*n+c+h+o*d+/, 'harassment'],
-  [/\bc+h+u*t+i+y*[ae]+/, 'harassment'],
+  [/\bb+h?[aeiy]*h?[aeiy]*n+c+h+(o+d+|d+\b)/, 'harassment'],
+  [/\bc+h+(u*|o{2,})t+i+y*[ae]+/, 'harassment'],
   [/\bg+a*n+d+u+/, 'harassment'],
   [/\bh+a+r+a+m+i+/, 'harassment'],
   [/\bb+h+o+s+a*d+[aiey]+/, 'harassment'],
@@ -60,26 +66,30 @@ const RULES: [RegExp, ModerationCategory][] = [
   // Insults aimed straight at someone: "you idiot", "u r an idiot", "you're so stupid".
   // Only this close, so "you know, that was a stupid shot" is still fine.
   [/\b(you|u|ur|your|youre)( are| r| re)?( an?| such an?| so| a total)? (idiot|stupid|moron|loser|dumb|useless|pathetic|clown|trash|garbage)s?\b/, 'harassment'],
-  // Threats at people. "Kohli will murder this bowling" is cricket talk and is fine.
-  [/\b(kill|murder|stab|shoot|beat up) (you|u|ya|your|him|her|them)\b/, 'violence'],
+  // Threats at people. "Kohli will murder this bowling", "Bumrah will kill them with yorkers" and
+  // "rain will kill your chances" are cricket talk and are fine.
+  [/\b(kill|murder|stab|shoot|beat up) (you|u|ya|him|her|(your|ur) (whole )?(family|mom|mum|mother|dad|father|sister|brother|wife|kids?|children))\b/, 'violence'],
   [/\brape/, 'violence'],
   [/\bkill (yourself|urself|yourselves)\b/, 'self_harm'],
   [/\bkys\b/, 'self_harm'],
 ];
 
 // Checked on the text as typed, because they need the dots, digits and stars.
-const LINK = /\bhttps?:\/\/|\bwww\./i;
-// Not .in or .co: people type "over.In the next" without a space. For the same reason the ending
+const LINK = /\bhttps?:\/\/|\bwww\.|\b[\w-]+\.(me|in|co|tv|be|to|gl|gy|ee|live|club|vip|bet)\//i;
+// Not .in or .co on their own: people type "over.In the next" without a space ("t.me/…" with a
+// path is a link, above). For the same reason the ending
 // must be all lower case or all capitals: in "won it.Net run rate up", "Net" starts a sentence.
-const DOMAIN = /\b[\w-]+\.(com|net|org|io|xyz|ly|app|link|gg|COM|NET|ORG|IO|XYZ|LY|APP|LINK|GG)\b/;
-// Ends in letters, so "RRR@10.5" and "120@8.5" are not emails.
-const EMAIL = /\S+@[\w-]+(\.[\w-]+)*\.[a-z]{2,}\b/i;
+const DOMAIN = /\b[\w-]+\.(com|net|org|io|xyz|ly|app|link|gg|club|vip|bet|live|tv|COM|NET|ORG|IO|XYZ|LY|APP|LINK|GG|CLUB|VIP|BET|LIVE|TV)\b/;
+// Ends in letters, so "RRR@10.5" and "120@8.5" are not emails, and all lower case or all capitals,
+// as a link does, so "Kohli@100.Legend" isn't one either.
+const EMAIL = /(?<=\S)@[\w-]+(\.[\w-]+)*\.([a-z]{2,}|[A-Z]{2,})\b/;
 // Hidden letters our word rules can't see once the mask is dropped: "f***", "c*nt".
-const MASKED = /\bf\*{2,}|\bc[*#@._-]+n+t/i;
-// Characters put inside a word to hide letters: "f*ck", "f#ck", "f-ck", "b_tch", "f%ck". A dot,
-// comma or apostrophe only after one or two letters ("f.ck", "f'ck", "sh,t"): people also leave out
-// the space after a full stop or comma ("a bit.Chahal should bowl"), and "who're" is not a swear word.
-const MASKS = /(?<=\p{L})[*#@_%^+~-]+(?=\p{L})|(?<=(?:^|\P{L})\p{L}{1,2})[.,'\u2019](?=\p{L})/gu;
+const MASKED = /\bf[*#@_%^+~-]{2,}|\bc[*#@._%^+~,'\u2019-]+n+t/i;
+// Characters put inside a word to hide letters: "f*ck", "f#ck", "f-ck", "b_tch", "f%ck", "f!ck". Dots,
+// commas or apostrophes only after one or two letters ("f.ck", "f..ck", "f'ck", "sh,t"), not after a
+// digit ("6s,hit"): people also leave out the space after a full stop or comma ("a bit.Chahal should
+// bowl"), and "who're" is not a swear word.
+const MASKS = /(?<=\p{L})[*#@_%^+~!?$&|=`\u00B7\u2022-]+(?=\p{L})|(?<=(?:^|[^\p{L}\p{N}])\p{L}{1,2})[.,'\u2018\u2019\u02BC]+(?=\p{L})/gu;
 
 // A run of digits as people write phone numbers: "9876543210", "98765 43210", "987 654 3210",
 // "98-76-54-32-10", "+44 7911 123456". Groups after a space have 3 or more digits, so a list of
@@ -93,10 +103,16 @@ const DIGIT_RUN = /(?<!\d)(?<!\d\.)(?:\+\d{1,4}[ .-]?)?\d{2,}(?: \d{3,}|[.-]\d{2
  * next to it: "call 98765 43210 100", "9876543210-12".
  */
 function hasPhoneNumber(run: string): boolean {
-  const groups = run.match(/\+?\d+/g) ?? [];
-  return groups.some((_, first) => {
+  const groups = run.match(/[ .-]?\+?\d+/g) ?? [];
+  return groups.some((start, first) => {
+    if (start.startsWith('.')) return false; // the digits after a decimal point: "SR 166.6666666667"
     let written = '';
-    return groups.slice(first).some((group) => isPhoneNumber((written += group)));
+    for (const group of groups.slice(first)) {
+      written += group.replace(/^[ .-]/, '');
+      if (written.length > 16) return false; // longer than any number: "+" and 15 digits
+      if (isPhoneNumber(written)) return true;
+    }
+    return false;
   });
 }
 
@@ -109,11 +125,21 @@ function isPhoneNumber(written: string): boolean {
   return /^[6-9]\d{9}$/.test(digits);
 }
 
+// A digit of another script (Devanagari "९", Bengali "৯", Arabic "٩"), and the same digit as 0-9.
+// Each script's digits are ten code points in a row, starting at its zero.
+const OTHER_DIGIT = /[^\P{Nd}0-9]/gu;
+function asciiDigit(digit: string): string {
+  let zero = digit.codePointAt(0)!;
+  while (/\p{Nd}/u.test(String.fromCodePoint(zero - 1))) zero -= 1;
+  return String((digit.codePointAt(0)! - zero) % 10);
+}
+
 /** Why a message breaks our own rules, or null if it doesn't. */
 export function breaksRules(text: string): ModerationCategory | null {
-  // Full-width and other look-alike forms as plain letters and digits ("ｆｕｃｋ", "９８７…"), and
-  // without the characters that show nothing, which could hide a word or a number.
-  const visible = text.normalize('NFKC').replace(HIDDEN, '');
+  // Full-width and other look-alike forms as plain letters and digits ("ｆｕｃｋ", "９８７…"), digits of
+  // other scripts as 0-9 ("९८७…"), and without the characters that show nothing, which could hide a
+  // word or a number.
+  const visible = text.normalize('NFKC').replace(HIDDEN, '').replace(OTHER_DIGIT, asciiDigit);
   // An email ends like a link ("gmail.com"), so it is looked for first.
   if ((visible.match(DIGIT_RUN) ?? []).some(hasPhoneNumber) || EMAIL.test(visible)) return 'personal_info';
   if (LINK.test(visible) || DOMAIN.test(visible)) return 'spam';

@@ -94,6 +94,25 @@ test('our rules leave cricket talk alone', () => {
     'Mr.Kohli and A.B. de Villiers',
     "who're you supporting? we're with Kochi, it's close",
     'Kohli,Chahal and Bumrah',
+    'So...Fun match',
+    // A digit before the letters, and words that start like Hinglish abuse
+    'Two 6s,hit wicket next ball',
+    "India's bench-depth is unreal",
+    'Bench-Dhoni debate',
+    'Collapse at the fag end of the innings',
+    'choti si baat',
+    // Threats in words, but cricket talk
+    'Bumrah will kill them with yorkers',
+    'One bad over can kill your run rate',
+    'Rain will kill your chances of a result',
+    // Accents and other scripts
+    'Müller and Pérez, señor Dhoni',
+    'КАКОЙ УДАР',
+    'ΚΑΛΗ ΜΠΑΛΙΑ',
+    // At-signs and the endings of words that are not links or emails
+    'Kohli@100.Legend',
+    'over.in the next one',
+    'R&D, Q&A, Wow!Great shot',
   ]) {
     assert.equal(breaksRules(text), null, text);
   }
@@ -182,6 +201,11 @@ test('numbers that are not phone numbers are fine: times, scores, years', async 
     'Totals 150 160 170 180',
     'RRR@10.5 now',
     'Need 120@8.5',
+    // decimals, whose digits after the point are not a number
+    'SR 166.6666666667',
+    'Win prob 12.9876543210',
+    // digits of other scripts that are not a phone number
+    '९८ रन चाहिए',
   ]) {
     assert.equal(breaksRules(text), null, text);
   }
@@ -202,9 +226,15 @@ test('numbers that are not phone numbers are fine: times, scores, years', async 
     '0091 98765 43210',
     '+91 09876543210',
     'Mob.9876543210',
-    // full-width digits
+    // full-width digits, and digits of other scripts
     'call ９８７６５４３２１０',
+    'call ९८७६५४३२१०',
+    'call ৯৮৭৬৫৪৩২১০',
+    'call ۹۸۷۶۵۴۳۲۱۰',
+    'call me 9876543210.50',
+    'call me 98765.43210',
     'mail me at abc@gmail.com',
+    'ABC@GMAIL.COM',
   ]) {
     assert.equal(breaksRules(text), 'personal_info', text);
   }
@@ -246,9 +276,29 @@ test('our rules see through stars, other masks and hidden characters', async (t)
     'bhosadike',
     'fu\u0441k you', // a Cyrillic "с"
     '\uFF46\uFF55\uFF43\uFF4B you', // full-width letters
+    'f..ck you',
+    'f\u2026ck you', // an ellipsis
+    'f!ck you',
+    'f$ck you',
+    'f&ck you',
+    'f|ck you',
+    'f\u00B7ck you',
+    'f\u2018ck you',
+    'c%nt',
+    "c'nt",
+    'f### off',
+    'F--- you umpire',
+    'f\u00FCck you', // an accent
+    'f\u0336u\u0336c\u0336k\u0336 you', // struck through
+    'S\u041D\u0406\u0422 team', // Cyrillic capitals
+    '\u0392ITCH', // a Greek capital
+    'chootiya',
   ]) {
     assert.equal(breaksRules(text), 'harassment', text);
   }
+  for (const text of ['I will kill you', 'i will kill your family', 'kill ur mom']) assert.equal(breaksRules(text), 'violence', text);
+  for (const text of ['t.me/cricketbets', 'youtu.be/abc', 'fairplay.club', 'lotus365.vip']) assert.equal(breaksRules(text), 'spam', text);
+  assert.equal(breaksRules("I can't wait"), null);
   assert.equal(breaksRules('call me 98765\u200D43210'), 'personal_info');
   const server = await launch(t, 60_000);
   const fan = await signUp(server);
@@ -367,4 +417,54 @@ test('a message another server takes down comes down on this one too', async (t)
   await db.query(`UPDATE chat_messages SET created_at = now() - interval '1 minute' WHERE id = $1`, [judging!.id]);
   await until(() => takenDown(judging!.id) === 1, 'the never-judged message to be taken down');
   assert.equal(takenDown(shown!.id), 1, 'each take-down is sent once');
+});
+
+test('a message another server was judging at start-up is shown here once that server approves it', async (t) => {
+  await launch(t, 60_000); // makes the demo match
+  const user = (await new UserStore(db).create(`waiting.${Date.now()}@example.com`, 'Waiting', 'hash'))!;
+  // The old server showed it and is still waiting for the AI when this one starts.
+  const [waiting] = await db.query<{ id: number }>(
+    `INSERT INTO chat_messages (match_id, user_id, text, moderation) VALUES ('demo', $1, 'fine but slow', 'pending') RETURNING id`,
+    [user.id],
+  );
+  const published: { type?: string; id?: number }[] = [];
+  const chat = new Chat(db, new AiGuard(new FakeAi()), (_matchId, message) => published.push(message), { syncMs: 50 });
+  await chat.load(['demo']);
+  t.after(() => chat.stop());
+  assert.ok(!chat.recent('demo').some((message) => message.id === waiting!.id), 'not shown before it is judged');
+
+  // The old server's AI approves it: fans who joined this server get it too, once.
+  await db.query(`UPDATE chat_messages SET moderation = 'ai' WHERE id = $1`, [waiting!.id]);
+  await until(() => published.some((message) => message.type === 'chat' && message.id === waiting!.id), 'the approved message');
+  assert.ok(chat.recent('demo').some((message) => message.id === waiting!.id));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(published.filter((message) => message.id === waiting!.id).length, 1, 'announced once, and never taken down');
+});
+
+test('a message the AI approves late stays up even if saving the approval fails', async (t) => {
+  await launch(t, 60_000); // makes the demo match
+  const ai = new FakeAi();
+  ai.delayMs = 2_000; // past the sender's wait, so the message is shown before the answer
+  let failures = 0;
+  const flaky = troubledDb(async (run, sql) => {
+    if (sql.includes('SET moderation')) {
+      failures += 1;
+      throw new Error('Query read timeout');
+    }
+    return run();
+  });
+  const published: { type?: string; id?: number }[] = [];
+  const chat = new Chat(flaky, new AiGuard(ai), (_matchId, message) => published.push(message), { syncMs: 50 });
+  await chat.load(['demo']);
+  t.after(() => chat.stop());
+  const user = (await new UserStore(db).create(`unsaved.${Date.now()}@example.com`, 'Unsaved', 'hash'))!;
+  const sent = await chat.post(new LiveMatch('demo', 'Demo', []), { id: user.id, name: 'Unsaved', role: 'fan' }, { text: 'a perfectly fine message' });
+  const id = (sent.body as { message: { id: number } }).message.id;
+
+  await until(() => failures === 2, 'both tries to save the approval to fail');
+  // Long past the AI's limit it still says 'pending', which would read as never judged.
+  await db.query(`UPDATE chat_messages SET created_at = now() - interval '1 minute' WHERE id = $1`, [id]);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(published.filter((message) => message.type === 'chat-removed' && message.id === id).length, 0);
+  assert.ok(chat.recent('demo').some((message) => message.id === id));
 });

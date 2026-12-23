@@ -49,8 +49,14 @@ export class Chat {
   /** Messages taken down lately, so a page that was away when it happened is told on joining. */
   readonly #removed = new Map<string, number[]>();
   readonly #late = new Set<Promise<void>>();
+  /** Per match: messages another server was still judging when this one started (see #showApproved). */
+  readonly #waiting = new Map<string, Set<number>>();
+  /** Messages this server's AI approved late, where saving that failed: they were judged. */
+  readonly #judgedHere = new Set<number>();
   readonly #syncMs: number;
   #syncing: ReturnType<typeof setInterval> | undefined;
+  /** The sync running now, if one is: a slow one is never started twice. */
+  #syncRun: Promise<void> | undefined;
 
   /**
    * `perFan`, `perNetwork`: how many new texts the AI checks for one fan, and for one network,
@@ -74,7 +80,8 @@ export class Chat {
 
   /**
    * At start-up: the last messages of each match. Not those still waiting for the AI: until the
-   * AI answers, nobody knows if they are fine.
+   * AI answers, nobody knows if they are fine. In a deploy, the old server may still answer for
+   * them; #sync shows those it approves.
    */
   async load(matchIds: string[]): Promise<void> {
     for (const matchId of matchIds) {
@@ -86,11 +93,18 @@ export class Chat {
       // Pages reconnect keeping the chat they had. Any of these they still show is dropped when
       // they join.
       this.#removed.set(matchId, await this.#takenDown(matchId));
+      const waiting = await this.#db.query<{ id: number }>(
+        `SELECT id FROM chat_messages WHERE match_id = $1 AND removed_at IS NULL AND moderation = 'pending'
+           AND created_at >= now() - interval '${NEVER_JUDGED_AFTER}'`,
+        [matchId],
+      );
+      this.#waiting.set(matchId, new Set(waiting.map((row) => row.id)));
     }
-    this.#syncing ??= setInterval(
-      () => void this.#sync().catch((error) => console.error('Could not read the chat take-downs:', error)),
-      this.#syncMs,
-    ).unref();
+    this.#syncing ??= setInterval(() => {
+      this.#syncRun ??= this.#sync()
+        .catch((error) => console.error('Could not read the chat take-downs:', error))
+        .finally(() => (this.#syncRun = undefined));
+    }, this.#syncMs).unref();
   }
 
   /** The newest messages after `afterId`, at most 50, oldest first. */
@@ -169,6 +183,7 @@ export class Chat {
   /** Wait for late AI answers, before the database closes. */
   async stop(): Promise<void> {
     clearInterval(this.#syncing);
+    await this.#syncRun;
     await Promise.all(this.#late);
   }
 
@@ -191,8 +206,32 @@ export class Chat {
   async #sync(): Promise<void> {
     for (const matchId of this.#recent.keys()) {
       const known = new Set(this.removed(matchId));
-      for (const id of await this.#takenDown(matchId)) if (!known.has(id)) this.#takeDown(matchId, id);
+      for (const id of await this.#takenDown(matchId)) {
+        if (!known.has(id) && !this.#judgedHere.has(id)) this.#takeDown(matchId, id);
+      }
+      await this.#showApproved(matchId);
     }
+  }
+
+  /**
+   * Messages another server was still judging when this one started, once it approves them. Pages
+   * that came over from that server already show them; pages that joined this one don't.
+   */
+  async #showApproved(matchId: string): Promise<void> {
+    const waiting = this.#waiting.get(matchId);
+    if (!waiting?.size) return;
+    const approved = await this.#db.query<ChatMessage>(
+      `${SELECT} WHERE c.id = ANY($1) AND c.removed_at IS NULL AND c.moderation <> 'pending' ORDER BY c.id`,
+      [[...waiting]],
+    );
+    for (const message of approved) {
+      waiting.delete(message.id);
+      const kept = [...(this.#recent.get(matchId) ?? []), message].sort((a, b) => a.id - b.id);
+      this.#recent.set(matchId, kept.slice(-KEPT));
+      this.#publish(matchId, { type: 'chat', ...message });
+    }
+    // Taken down, or never judged: #takenDown has them, so stop waiting.
+    for (const id of this.removed(matchId)) waiting.delete(id);
   }
 
   /** Off this server's list and every page now; pages that join later are told too. */
@@ -215,7 +254,14 @@ export class Chat {
         this.#takeDown(message.matchId, message.id);
         await this.#db.query('UPDATE chat_messages SET removed_at = now() WHERE id = $1', [message.id]);
       } else {
-        await this.#db.query('UPDATE chat_messages SET moderation = $2 WHERE id = $1', [message.id, answer ? 'ai' : 'rules']);
+        // Unsaved, the message would look never judged, and #sync would take it down 20 seconds
+        // on. So saving is tried twice, and if both fail this server remembers it was judged.
+        const save = () => this.#db.query('UPDATE chat_messages SET moderation = $2 WHERE id = $1', [message.id, answer ? 'ai' : 'rules']);
+        await save().catch(save).catch((error: unknown) => {
+          if (this.#judgedHere.size >= 5_000) this.#judgedHere.clear();
+          this.#judgedHere.add(message.id);
+          throw error;
+        });
       }
     })()
       .catch((error) => console.error('Could not apply a late moderation answer:', error))
