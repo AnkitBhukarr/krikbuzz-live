@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerFor, REFUSAL } from '../server/answers.ts';
-import { checkReading, normaliseQuestion } from '../server/ask.ts';
+import { Ask, checkReading, listedName, normaliseQuestion } from '../server/ask.ts';
+import { AiGuard } from '../server/ai/guard.ts';
 import type { QuestionReading } from '../server/ai/types.ts';
 import { LiveMatch } from '../server/liveMatch.ts';
 import { scriptFor, TEAMS } from '../server/matchScript.ts';
@@ -182,4 +183,49 @@ test('the AI reads exactly the text its reading is kept under, so nobody can set
   assert.equal(normaliseQuestion(question), 'who won the 2011 world cup');
   // Marks on letters are part of the words: these two Hindi questions are not the same question.
   assert.notEqual(normaliseQuestion('स्कोर क्या है'), normaliseQuestion('स्कोर क्या हो'));
+});
+
+test("with a player named, the chase and who is batting or bowling keep their answers; score, wickets, boundaries and extras get the player's line", () => {
+  const match = matchAfter(30);
+  const last = match.last!;
+  // "Who is bowling to Dev Rana?"
+  const bowlingTo = answerFor(checkReading(read('current_players', last.striker)), match).answer;
+  assert.ok(bowlingTo.startsWith(`Last ball: ${last.bowler} to ${last.striker}, with ${last.nonStriker} at the other end.`), bowlingTo);
+  // "How many do Kochi need, with Rahul Kurian in?"
+  const later = matchAfter(200);
+  assert.equal(later.last!.innings, 2);
+  assert.match(answerFor(checkReading(read('chase', later.last!.striker)), later).answer, /need \d+ runs? from \d+ balls?/);
+  for (const intent of ['score', 'wickets', 'boundaries', 'extras'] as const) {
+    assert.deepEqual(checkReading(read(intent, last.striker)), read('player', last.striker), intent);
+  }
+});
+
+test('a common question followed by an emoji is still answered without the AI', async () => {
+  const ask = new Ask(new AiGuard(null));
+  const match = matchAfter(30);
+  for (const question of ["What's the score? \u2764\ufe0f", 'Who is batting \u270c\ufe0f', 'What is the score\u203c\ufe0f', 'Who won? \ud83e\udd37\u200d\u2642\ufe0f']) {
+    const { body } = await ask.ask(match, question, `ip:${question}`);
+    assert.equal((body as { refused: boolean }).refused, false, question);
+  }
+  assert.equal(normaliseQuestion("What's the score? \u2764\ufe0f"), 'whats the score');
+  assert.equal(normaliseQuestion('Score 1\ufe0f\u20e3'), 'score 1');
+  // Marks on letters stay: Hindi needs them.
+  assert.equal(normaliseQuestion('स्कोर क्या है?'), 'स्कोर क्या है');
+});
+
+test('a player or team in other capitals, or named by part of the name, is the listed one', () => {
+  for (const player of ['dev rana', 'Dev Rana ', 'DEV RANA', 'Rana', 'dev']) {
+    assert.deepEqual(checkReading(read('player', player)), read('player', 'Dev Rana'), player);
+  }
+  for (const team of ['kochi', 'Kochi', 'kochi kingfishers', 'Kingfishers']) {
+    assert.deepEqual(checkReading({ intent: 'top_batters', player: null, team }), { intent: 'top_batters', player: null, team: 'Kochi Kingfishers' }, team);
+  }
+  // Names from outside the match are still refused, even when one word is one of ours.
+  for (const player of ['Virat Kohli', 'Kohli', 'Rahul Dravid']) {
+    assert.deepEqual(checkReading(read('player', player)), read('unanswerable'), player);
+  }
+  assert.deepEqual(checkReading({ intent: 'boundaries', player: null, team: 'Mumbai' }), read('unanswerable'));
+  // A part that fits two names fits neither.
+  assert.equal(listedName('Dev', ['Dev Rana', 'Dev Patel']), null);
+  assert.equal(listedName('Patel', ['Dev Rana', 'Dev Patel']), 'Dev Patel');
 });

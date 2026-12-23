@@ -5,9 +5,8 @@
 //
 //   node scripts/checkAi.ts
 import { ClaudeAi } from '../server/ai/claude.ts';
-import { oneLine, problemWith } from '../server/ai/checks.ts';
 import { checkReading, normaliseQuestion } from '../server/ask.ts';
-import { factsOf } from '../server/commentary.ts';
+import { checkedLine, factsOf } from '../server/commentary.ts';
 import { TEAMS, scriptFor } from '../server/matchScript.ts';
 import { checkedSummary, inningsFacts } from '../server/summaries.ts';
 import type { Ball } from '../shared/cricket.ts';
@@ -50,10 +49,8 @@ await check('moderation, abuse', (signal) => ai.moderate('you are a pathetic los
 );
 const facts = factsOf(wicket);
 await check('commentary on a wicket', (signal) => ai.commentate(facts, signal), (answer) => {
-  const line = oneLine(answer, 160);
-  if (!line) return 'an empty line';
-  const problem = problemWith(line, facts);
-  return problem && `our checks would not use it: ${problem}`;
+  const checked = checkedLine(answer, facts);
+  return 'refused' in checked ? `our checks would not use it: ${checked.refused}` : null;
 });
 // The server sends the AI the question as it normalised it, so this does too.
 const ours = TEAMS[0].players[0]!;

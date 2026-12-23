@@ -96,14 +96,17 @@ export function askRoutes(matches: Map<string, LiveMatch>, ask: Ask, tokens: Tok
 }
 
 /**
- * Lower case, "who's" as "whos", anything else that isn't a letter, a digit or a mark on a
- * letter (as in Hindi: स्कोर) as a space.
+ * Lower case, "who's" as "whos", no invisible characters, and anything else that isn't a
+ * letter, a digit or a mark on a letter (as in Hindi: स्कोर) as a space.
  */
 export function normaliseQuestion(question: string): string {
   return question
     .normalize('NFKC')
     .toLowerCase()
     .replace(/['\u2019]/g, '')
+    // Many emoji end in an invisible variation selector (❤️), and 1️⃣ ends in a keycap mark.
+    // Both count as marks, so without this "What's the score? ❤️" would miss its pattern.
+    .replace(/[\p{Default_Ignorable_Code_Point}\u20e3]/gu, '')
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ')
     .trim()
     .slice(0, MAX_QUESTION);
@@ -115,21 +118,36 @@ function readingFromPattern(key: string): QuestionReading | null {
 }
 
 // About one player, these are answered with that player's own line: runs, balls, fours,
-// sixes, how they got out, and their bowling.
-const ABOUT_A_PLAYER: Intent[] = ['score', 'chase', 'wickets', 'boundaries', 'extras', 'current_players'];
+// sixes, how they got out, and their bowling. The chase and who is batting or bowling are about
+// the match, so "Who is bowling to Dev Rana?" keeps its own answer.
+const ABOUT_A_PLAYER: Intent[] = ['score', 'wickets', 'boundaries', 'extras'];
 
 /** Only what we know survives: an intent from our list, and a player or team from this match. */
 export function checkReading(reading: QuestionReading): QuestionReading {
   const refused: QuestionReading = { intent: 'unanswerable', player: null, team: null };
   const intent = (INTENTS as readonly string[]).includes(reading.intent) ? reading.intent : 'unanswerable';
-  const player = reading.player || null;
-  const team = reading.team || null;
+  const named = { player: reading.player?.trim() || null, team: reading.team?.trim() || null };
+  const player = named.player && listedName(named.player, CAST.players);
+  const team = named.team && listedName(named.team, CAST.teams);
   // A name that isn't in this match means the question is about someone else ("How many sixes
   // has Virat Kohli hit?"). This match's numbers would be a wrong answer to it.
-  if ((player && !CAST.players.includes(player)) || (team && !CAST.teams.includes(team))) return refused;
+  if ((named.player && !player) || (named.team && !team)) return refused;
   if (intent === 'unanswerable' || (intent === 'player' && !player)) return refused;
   if (player && ABOUT_A_PLAYER.includes(intent)) return { intent: 'player', player, team: null };
   return { intent, player, team };
+}
+
+/**
+ * The listed name a name stands for, or null if it fits none, or more than one. It may be in
+ * other capitals ("dev rana"), or part of one listed name: a first name, a surname, or one
+ * word of a team name ("Kochi").
+ */
+export function listedName(name: string, listed: string[]): string | null {
+  const words = name.trim().toLowerCase().split(/\s+/);
+  const exact = listed.find((one) => one.toLowerCase() === words.join(' '));
+  if (exact) return exact;
+  const fits = listed.filter((one) => words.every((word) => one.toLowerCase().split(' ').includes(word)));
+  return fits.length === 1 ? fits[0]! : null;
 }
 
 export { REFUSAL };

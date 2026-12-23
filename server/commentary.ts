@@ -20,7 +20,8 @@ const MAX_LENGTH = 160;
 
 /**
  * Everything the AI is told about a ball, taken from that ball alone. The same delivery in a
- * later playing of the same script gives the same facts, so its line is written once and reused.
+ * later playing of the same script gives the same facts, so the AI is asked about it once and
+ * what it answered is reused.
  */
 export function factsOf(ball: Delivery) {
   const chasing = ball.target !== null;
@@ -50,8 +51,21 @@ export function plainLine(ball: Ball): Line {
   return { seq: ball.seq, text: `${ball.bowler} to ${ball.striker}: ${describeBall(ball)}.`, source: 'plain' };
 }
 
-function keyOf(facts: object): string {
+/** Where a ball's line is saved. The same facts, in any playing of the script, share it. */
+export function keyOf(facts: object): string {
   return `commentary:${createHash('sha256').update(JSON.stringify(facts)).digest('hex')}`;
+}
+
+/**
+ * What we save for a ball once the AI has answered: its line if it passes our checks, or else
+ * the reason it was refused. Either way the AI is not asked about that ball again, and a
+ * refused ball keeps our plain line. A refusal has no `text`, so it is never shown as AI text.
+ */
+export function checkedLine(answer: string, facts: object): { text: string } | { refused: string } {
+  const line = oneLine(answer, MAX_LENGTH);
+  if (line === null) return { refused: 'no usable line' };
+  const problem = problemWith(line, facts);
+  return problem ? { refused: problem } : { text: line };
 }
 
 /**
@@ -65,8 +79,11 @@ export class Commentary {
   readonly #publish: (matchId: string, message: object) => void;
   /** Lines for the balls in memory, by match and seq. */
   readonly #lines = new Map<string, Map<number, Line>>();
-  /** AI lines already written, by key: the scripts repeat, so this stops growing at about 1,200. */
-  readonly #written = new Map<string, string>();
+  /**
+   * By key: the AI's line for a ball, or null where our checks refused it. The scripts repeat,
+   * so this stops growing at about 1,200.
+   */
+  readonly #written = new Map<string, string | null>();
   readonly #waiting: Ball[] = [];
   readonly #working = new Set<Promise<void>>();
   #stopped = false;
@@ -81,7 +98,7 @@ export class Commentary {
   async load(match: LiveMatch): Promise<void> {
     const balls = match.current;
     const keys = balls.map((ball) => keyOf(factsOf(ball)));
-    const rows = await this.#db.query<{ key: string; text: string }>(
+    const rows = await this.#db.query<{ key: string; text: string | null }>(
       `SELECT key, value->>'text' AS text FROM ai_texts WHERE key = ANY($1)`,
       [keys],
     );
@@ -132,26 +149,26 @@ export class Commentary {
   async #write(ball: Ball): Promise<void> {
     const facts = factsOf(ball);
     const key = keyOf(facts);
+    // The AI's line, null if our checks refused it, or undefined if the AI hasn't answered yet.
     let text = this.#written.get(key);
-    if (!text) {
-      const [saved] = await this.#db.query<{ text: string }>(`SELECT value->>'text' AS text FROM ai_texts WHERE key = $1`, [key]);
+    if (text === undefined) {
+      const [saved] = await this.#db.query<{ text: string | null }>(`SELECT value->>'text' AS text FROM ai_texts WHERE key = $1`, [key]);
       text = saved?.text;
     }
-    if (!text) {
-      const written = await this.#ai.run('commentary', (ai, signal) => ai.commentate(facts, signal));
-      const line = written === null ? null : oneLine(written, MAX_LENGTH);
-      const problem = line === null ? 'no usable line' : problemWith(line, facts);
-      if (line && !problem) {
-        text = line;
+    if (text === undefined) {
+      const answer = await this.#ai.run('commentary', (ai, signal) => ai.commentate(facts, signal));
+      // No answer means the AI is off, slow or failing. Nothing is saved, so it is asked again next time.
+      if (answer !== null) {
+        const checked = checkedLine(answer, facts);
+        if ('refused' in checked) console.warn(`Commentary for ball ${ball.seq} not used: ${checked.refused}.`);
+        text = 'text' in checked ? checked.text : null;
         await this.#db.query(`INSERT INTO ai_texts (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING`, [
           key,
-          JSON.stringify({ text }),
+          JSON.stringify(checked),
         ]);
-      } else if (written !== null) {
-        console.warn(`Commentary for ball ${ball.seq} not used: ${problem}.`);
       }
     }
-    if (text) this.#written.set(key, text);
+    if (text !== undefined) this.#written.set(key, text);
     this.#finish(ball, text ? { seq: ball.seq, text, source: 'ai' } : null);
   }
 

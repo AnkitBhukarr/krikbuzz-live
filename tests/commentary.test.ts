@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { numbersIn, problemWith } from '../server/ai/checks.ts';
-import { factsOf } from '../server/commentary.ts';
-import { scriptFor } from '../server/matchScript.ts';
+import { AiGuard } from '../server/ai/guard.ts';
+import { Commentary, factsOf, plainLine, type Line } from '../server/commentary.ts';
+import { LiveMatch } from '../server/liveMatch.ts';
+import { SCRIPT_COUNT, scriptFor } from '../server/matchScript.ts';
 import { checkedSummary, inningsFacts, plainSummary } from '../server/summaries.ts';
 import type { Ball } from '../shared/cricket.ts';
 import { FakeAi } from './fakeAi.ts';
@@ -98,6 +100,44 @@ test('a line is written once and kept, so a restart or a replay of the script co
   await until(() => linesOn(again).size >= 5, 'the saved lines');
   assert.ok([...linesOn(again).values()].every((line) => line.source === 'ai'));
   assert.equal(ai.count('commentate'), written, 'no line was written twice');
+});
+
+test('a ball whose line fails our checks is not sent to the AI again; one the AI failed on is', async () => {
+  const [refused, failed] = [factsOf(SCRIPT[0]!), factsOf(SCRIPT[1]!)];
+  const ai = new FakeAi();
+  let failNext = true;
+  ai.commentary = (facts) => {
+    if (facts.ball === failed.ball && failNext) {
+      failNext = false;
+      throw new Error('The AI timed out');
+    }
+    // "Powerplay" is capitalised inside the sentence, but it isn't in the facts.
+    return facts.ball === refused.ball ? `${facts.bowler} to ${facts.striker}, a tidy start to the Powerplay.` : `${facts.bowler} to ${facts.striker}: ${facts.what}.`;
+  };
+  const published: Line[] = [];
+  const commentary = new Commentary(db, new AiGuard(ai), (_matchId, message) => published.push(...(message as { lines: Line[] }).lines));
+  // The same two balls in three playings of the script, 48 minutes apart.
+  const balls: Ball[] = [];
+  for (let playing = 0; playing < 3; playing += 1) {
+    for (const delivery of [SCRIPT[0]!, SCRIPT[1]!]) {
+      const ball: Ball = { type: 'ball', matchId: 'demo', seq: balls.length + 1, loop: playing * SCRIPT_COUNT, at: '', ...delivery };
+      balls.push(ball);
+      commentary.add(ball);
+      await until(() => published.length === balls.length, 'the line');
+    }
+  }
+  await commentary.stop();
+  const asked = (facts: { ball: string }) => ai.calls.filter((call) => (call.input as { ball: string }).ball === facts.ball).length;
+  assert.equal(asked(refused), 1, 'the refused ball is asked about once, not once per playing');
+  assert.equal(asked(failed), 2, 'the ball the AI failed on is asked about again');
+  assert.deepEqual(published.map((line) => line.source), ['plain', 'plain', 'plain', 'ai', 'plain', 'ai']);
+
+  // After a restart, the refused ball still gets the plain line: what is saved for it is never shown.
+  const again = new Commentary(db, new AiGuard(ai), () => {});
+  const match = new LiveMatch('demo', 'Demo', balls.slice(-2));
+  await again.load(match);
+  assert.deepEqual(again.linesFor(match), [plainLine(balls.at(-2)!), published.at(-1)]);
+  assert.equal(ai.calls.length, 3);
 });
 
 test('each finished innings gets a headline and three highlights', async (t) => {

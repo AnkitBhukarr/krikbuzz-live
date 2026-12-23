@@ -131,14 +131,30 @@ export function checkedSummary(answer: { headline: unknown; highlights: unknown 
     ...(facts.topBatters.some((line) => line.runs >= 100) ? ['hundred'] : []),
     ...(facts.topBowlers.some((line) => line.wickets >= 5) ? ['five-for'] : []),
   ];
-  // "20.0 overs" is also "20 overs", and a bowler's "4.0" is "4". Not "19.2": that isn't 19.
-  const wholeOvers = [facts.overs, ...facts.topBowlers.map((line) => line.overs)].filter((overs) => overs.endsWith('.0')).map((overs) => overs.slice(0, -2));
   for (const text of [headline, ...highlights]) {
-    const problem = problemWith(text!, [facts, wholeOvers], allowed);
+    const overs = oversChecked(text!, facts);
+    const problem = overs.problem ?? problemWith(overs.text, facts, allowed);
     if (problem) {
       console.warn(`Innings summary not used: ${problem}.`);
       return null;
     }
   }
   return { headline, highlights: highlights as string[] };
+}
+
+/**
+ * Each "N overs" must be the innings' overs or a bowler's. A whole number may leave out ".0",
+ * so "20 overs" is right for 20.0 and "4 overs" for 4.0, but "19 overs" is wrong for 19.2 and
+ * "20 overs" for 18.2. Each one is then written as the facts write it, so the rest of the text
+ * is checked against the facts alone.
+ */
+function oversChecked(text: string, facts: Facts): { text: string; problem: string | null } {
+  const overs = [facts.overs, ...facts.topBowlers.map((line) => line.overs)];
+  let problem: string | null = null;
+  const written = text.replace(/\b(\d+(?:\.\d)?)( overs?)\b/g, (phrase, number: string, word: string) => {
+    const value = overs.find((one) => one === number || one === `${number}.0`);
+    if (!value) problem ??= `"${phrase}" is not in the facts`;
+    return `${value ?? number}${word}`;
+  });
+  return { text: written, problem };
 }

@@ -82,3 +82,10 @@ test("half an emoji in a fan's text is repaired, so the API doesn't refuse the r
   assert.equal(content.isWellFormed(), true);
   assert.ok(content.includes('nice \ufffd'));
 });
+
+test('the commentary prompt asks for capitals only at the start of a sentence and on names', async () => {
+  const { ai, requests } = fakeClaude(() => reply({ line: 'Dev Rana drives through the covers for four.' }));
+  assert.equal(await ai.commentate({ striker: 'Dev Rana' }, signal()), 'Dev Rana drives through the covers for four.');
+  assert.match(requests[0]!.body.system, /only names start with a capital letter, apart from the first word of a sentence/);
+  assert.match(requests[0]!.body.system, /no word is written in capitals/);
+});

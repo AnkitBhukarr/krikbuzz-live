@@ -15,6 +15,7 @@ Answer with allowed, and the category that best fits ("none" when allowed).`;
 
 const COMMENTATE = `You are a live cricket commentator. From the JSON facts of one delivery, write one vivid line of commentary, 8 to 25 words.
 Use only the facts given. Never mention a player, number, record, milestone, earlier ball or statistic that is not in the facts.
+Write it like a sentence: only names start with a capital letter, apart from the first word of a sentence, and no word is written in capitals.
 Write any number as digits, exactly as it appears in the facts. No emoji, hashtags or quotation marks.`;
 
 const READ_QUESTION = `A fan asks a question about the cricket match being played on our site. Do not answer it. Say only what kind of question it is:
