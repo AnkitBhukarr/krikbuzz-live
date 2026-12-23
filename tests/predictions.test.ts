@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { scriptFor } from '../server/matchScript.ts';
+import type { LeaderRow } from '../server/predictions.ts';
 import type { Ball } from '../shared/cricket.ts';
-import { pointsFor } from '../shared/predictions.ts';
-import { adminToken, get, launch, post, signUp, until, watch, type Server } from './helpers.ts';
+import { bucketFor, pointsFor } from '../shared/predictions.ts';
+import { adminToken, get, launch, post, signUp, troubledDb, until, watch, type Server } from './helpers.ts';
 
 const PREDICT = '/api/matches/demo/predictions';
 
@@ -174,4 +176,65 @@ test('pages that ask for extras get the leaderboard live; a plain connection sti
 
   await until(() => plain.balls.length >= 10, 'balls on the plain connection');
   assert.ok(plain.balls.every((message) => message.type === 'ball'), 'nothing but balls');
+});
+
+/**
+ * On Postgres, a leaderboard query reads the data as it was when it started, and its answer can
+ * arrive after another connection has saved a prediction or a score. Here the query runs at once
+ * but its answer is held back while `slow` is on, which is that interleaving.
+ */
+function slowLeaderboardDb() {
+  const state = { slow: false };
+  const db = troubledDb(async (run, sql) => {
+    const rows = await run();
+    if (state.slow && sql.includes('RANK() OVER')) await sleep(500);
+    return rows;
+  });
+  return { state, db };
+}
+
+test('a fan who predicts while the leaderboard is being loaded is on it straight after', async (t) => {
+  const { state, db } = slowLeaderboardDb();
+  const server = await launch(t, 60_000, db);
+  await waitForBalls(server, 1);
+  const asha = await signUp(server, 'Asha');
+  const ravi = await signUp(server, 'Ravi');
+  assert.equal((await post(server, PREDICT, { innings: 1, over: 5, bucket: '0-5' }, asha.token)).status, 201);
+
+  state.slow = true;
+  const loading = get(server, '/api/matches/demo/leaderboard'); // sees only Asha
+  await sleep(50);
+  assert.equal((await post(server, PREDICT, { innings: 1, over: 5, bucket: '11+' }, ravi.token)).status, 201);
+  state.slow = false;
+  await loading;
+
+  const { body } = await get(server, '/api/matches/demo/leaderboard', ravi.token);
+  assert.deepEqual(body.leaderboard.map((row: { name: string }) => row.name), ['Asha', 'Ravi']);
+  assert.equal(body.me?.name, 'Ravi');
+});
+
+test('an over scored while the leaderboard is being loaded shows its points, live and on asking', async (t) => {
+  const { state, db } = slowLeaderboardDb();
+  const server = await launch(t, 60_000, db);
+  await waitForBalls(server, 1);
+  const admin = await adminToken(server);
+  const fan = await signUp(server, 'Asha');
+  const page = await watch(t, server, '&extras=1');
+  const pushed = () => page.balls.filter((message) => (message as { type: string }).type === 'leaderboard') as unknown as { top: LeaderRow[] }[];
+  await until(() => pushed().length === 1, 'the leaderboard sent on joining');
+
+  // The first match plays script 0, so the right bucket for its over 1 is known: 10 points.
+  const runs = scriptFor(0).deliveries.filter((d) => d.innings === 1 && d.over === 1).reduce((sum, d) => sum + d.runs, 0);
+  assert.equal((await post(server, PREDICT, { innings: 1, over: 1, bucket: bucketFor(runs) }, fan.token)).status, 201);
+
+  state.slow = true;
+  const loading = get(server, '/api/matches/demo/leaderboard'); // sees the prediction still pending
+  await sleep(50);
+  await bowlThrough(server, admin, 1);
+  await until(() => pushed().length === 2, 'the leaderboard sent after the over is scored');
+  state.slow = false;
+  await loading;
+
+  assert.equal(pushed()[1]!.top[0]!.points, 10);
+  assert.equal((await get(server, '/api/matches/demo/leaderboard', fan.token)).body.me.points, 10);
 });

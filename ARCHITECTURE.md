@@ -54,7 +54,7 @@ Each ball stores what happened (runs off the bat, extras, any wicket) and the sc
 - The next ball is worked out from the balls saved so far, so a restarted server carries on from the exact next one.
 - AI commentary can be written once for each scripted ball and reused. There are about 35,000 balls a day, which is too many to send to an AI model one by one.
 
-The cost is that all five matches repeat every 48 minutes, so someone who watched long enough could learn what comes next. That will matter once predictions earn points.
+The cost is that all five matches repeat every 48 minutes, so someone who watched long enough, or read the scripts in this repository, could predict every over. The leaderboard has no prizes, so that trade-off is accepted.
 
 If a new version of the code changes a script, the balls already saved for the current match won't agree with it. The simulator sees that the score is different and starts the next match, instead of finishing this one with wrong totals. During the deploy itself, though, the old and new servers would each disagree with the other's balls, and nearly every ball would start a new match until the old server stopped. So once the site is live, a change to the scripts should go out with the old server stopped first.
 
@@ -91,7 +91,7 @@ A fan predicts the runs in an over that hasn't started: `0-5`, `6-10` or `11+` (
 - **Locking.** An over starts when its first ball is sent to fans. A prediction is accepted only if its over comes after the last ball in memory, which is the same ball fans have just been sent. Node handles one thing at a time, and a ball is saved, added to memory and sent to fans in one go, so no request can slip in between a fan seeing the first ball and the lock. Too late gets 409, with the over that is open now.
 - **One per fan per over.** The table has a unique key on match, playing, innings, over and fan, and the insert does nothing on a clash. Five requests at the same moment make one prediction and four 409s.
 - **Scoring once.** After each ball, the server looks for pending predictions of overs that have finished. It adds up the over's runs from the stored balls and sets the points in one `UPDATE ... WHERE status = 'pending'`, so running it twice, or on two servers, can't score anything twice. Runs include extras. An over the innings never reached (all out, or the chase won) is marked `void` and scores nothing.
-- **The leaderboard** is one SQL query with `RANK()`, kept for 5 seconds and rebuilt whenever something is scored or someone predicts. Its top 10 is pushed to every page that asked for extras.
+- **The leaderboard** is one SQL query with `RANK()`, kept for 5 seconds and rebuilt whenever something is scored or someone predicts. However many fans ask at once, the query runs once. If a prediction or a score is saved while that query is running, its answer may be missing it, so it is handed to the fans who were already waiting but never kept: the next fan gets a fresh one. Its top 10 is pushed to every page that asked for extras.
 - **Which match?** The demo match repeats, so each prediction also stores which playing (`loop`) it is for. Without one, a request means the match being played, or the next one if this one has just been won.
 
 ## Chat

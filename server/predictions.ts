@@ -41,7 +41,7 @@ const LEADERBOARD_MAX_AGE_MS = 5_000;
 /** Fans' predictions: taking them, scoring them and adding them up. */
 export class Predictions {
   readonly #db: Db;
-  readonly #boards = new Map<string, { rows: LeaderRow[]; builtAt: number; stale: boolean }>();
+  readonly #boards = new Map<string, { rows: LeaderRow[]; builtAt: number }>();
   readonly #building = new Map<string, Promise<LeaderRow[]>>();
   readonly #scoring = new Map<string, { again: boolean; done: Promise<void> }>();
   #stopped = false;
@@ -115,14 +115,22 @@ export class Predictions {
   /** Everyone who has predicted on this match, best first. */
   async leaderboard(matchId: string): Promise<LeaderRow[]> {
     const board = this.#boards.get(matchId);
-    if (board && !board.stale && Date.now() - board.builtAt < LEADERBOARD_MAX_AGE_MS) return board.rows;
+    if (board && Date.now() - board.builtAt < LEADERBOARD_MAX_AGE_MS) return board.rows;
     // However many fans ask at once, the database is asked once.
-    let building = this.#building.get(matchId);
-    if (!building) {
-      building = this.#buildLeaderboard(matchId).finally(() => this.#building.delete(matchId));
-      this.#building.set(matchId, building);
-    }
-    return building;
+    const building = this.#building.get(matchId);
+    if (building) return building;
+    const build: Promise<LeaderRow[]> = this.#buildLeaderboard(matchId)
+      .then((rows) => {
+        // Kept only if it is still the newest build. If a prediction or a score came in while
+        // the database was answering, these rows may not have it, so the next fan asks again.
+        if (this.#building.get(matchId) === build) this.#boards.set(matchId, { rows, builtAt: Date.now() });
+        return rows;
+      })
+      .finally(() => {
+        if (this.#building.get(matchId) === build) this.#building.delete(matchId);
+      });
+    this.#building.set(matchId, build);
+    return build;
   }
 
   /**
@@ -194,15 +202,19 @@ export class Predictions {
     return scored;
   }
 
+  /**
+   * Called after a prediction or a score is saved. The saved leaderboard, and any being built
+   * from the data as it was before, must not be used again: the next fan gets a fresh one.
+   */
   #markStale(matchId: string): void {
-    const board = this.#boards.get(matchId);
-    if (board) board.stale = true;
+    this.#boards.delete(matchId);
+    this.#building.delete(matchId);
   }
 
-  async #buildLeaderboard(matchId: string): Promise<LeaderRow[]> {
+  #buildLeaderboard(matchId: string): Promise<LeaderRow[]> {
     // Points live on each prediction and are added up here, so there is no running total that
     // could be increased twice. RANK() gives equal points equal places: 1, 2, 2, 4.
-    const rows = await this.#db.query<LeaderRow>(
+    return this.#db.query<LeaderRow>(
       `SELECT (RANK() OVER (ORDER BY COALESCE(SUM(p.points), 0) DESC))::int AS rank,
               u.id AS "userId", u.name,
               COALESCE(SUM(p.points), 0)::int AS points,
@@ -215,8 +227,6 @@ export class Predictions {
        ORDER BY points DESC, exact DESC, u.id`,
       [matchId],
     );
-    this.#boards.set(matchId, { rows, builtAt: Date.now(), stale: false });
-    return rows;
   }
 }
 
