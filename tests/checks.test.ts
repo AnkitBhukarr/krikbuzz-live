@@ -116,8 +116,12 @@ test('"their third wicket" passes when the score shows three down, and not other
       assert.equal(problemWith(`${facts.bowler} strikes, and ${facts.battingTeam} lose their ${nth} wicket at ${facts.score}.`, facts), null, `${nth} at ${facts.score}`);
       assert.equal(problemWith(`The ${nth} wicket falls, and ${facts.battingTeam} are ${facts.score}.`, facts), null, `${nth} at ${facts.score}`);
       assert.equal(problemWith(`${facts.battingTeam} lose their ${nth} wicket for ${facts.score.split('/')[0]}.`, facts), null, `${nth} at ${facts.score}`);
+      // Other everyday ways of giving the team's wicket.
+      const Nth = nth!.charAt(0).toUpperCase() + nth!.slice(1);
+      assert.equal(problemWith(`${Nth} wicket down! ${facts.striker} has to go.`, facts), null, `${Nth} wicket down at ${facts.score}`);
+      assert.equal(problemWith(`${facts.battingTeam} lose a ${nth} wicket as ${facts.striker} departs.`, facts), null, `lose a ${nth} at ${facts.score}`);
       // The bowler's own count, which the facts don't show, even when it is the same number.
-      for (const text of [`A ${nth} wicket for ${facts.bowler}!`, `That is ${facts.bowler}'s ${nth} wicket.`, `The ${nth} wicket for ${facts.bowler}.`]) {
+      for (const text of [`A ${nth} wicket for ${facts.bowler}!`, `That is ${facts.bowler}'s ${nth} wicket.`, `The ${nth} wicket for ${facts.bowler}.`, `${facts.bowler} picks up his ${nth} wicket.`]) {
         assert.match(problemWith(text, facts) ?? 'accepted', /wicket" is not something the facts can show/, text);
       }
     }
@@ -126,6 +130,11 @@ test('"their third wicket" passes when the score shows three down, and not other
   assert.match(problemWith(`${third.battingTeam} lose their fourth wicket.`, third) ?? 'accepted', /fourth wicket/);
   // "His third wicket" is the bowler's own count, which the facts don't show.
   assert.match(problemWith(`${third.bowler} picks up his third wicket.`, third) ?? 'accepted', /third wicket/);
+  // "Fell for one of the oldest tricks" is not a score; "falls for one." is.
+  assert.equal(problemWith(`${third.striker} fell for one of the oldest tricks in the book.`, third), null);
+  assert.match(problemWith(`${third.striker} falls for one.`, third) ?? 'accepted', /batter's score/);
+  // Catches are counted too: one ball can't show the second catch of the day.
+  assert.match(problemWith(`That is the second catch of the day for ${CAUGHT.bowlingTeam}.`, CAUGHT) ?? 'accepted', /second catch/);
 });
 
 test('"four" and "six" are shots, and checked as numbers only before something counted', () => {
@@ -250,6 +259,14 @@ test('a summary may give the score of a top batter who was out, which its facts 
       const notOut = facts.topBatters.filter((line) => line.out === 'not out' && !out.some((batter) => batter.runs === line.runs));
       for (const made of [`${facts.topBatters[0]!.name} was dismissed for 99.`, ...notOut.map((batter) => `${batter.name} was dismissed for ${batter.runs}.`)]) {
         assert.equal(checkedSummary(first(made), facts), null, made);
+      }
+      // An out batter's score belongs to that batter: not to the team, nor to another batter.
+      for (const batter of out) {
+        const total = Number(facts.score.split('/')[0]);
+        if (batter.runs === total) continue;
+        const someoneElse = facts.topBatters.find((line) => line.name !== batter.name && line.runs !== batter.runs);
+        const false_ = [`${facts.battingTeam} were all out for ${batter.runs}.`, ...(someoneElse ? [`${someoneElse.name} was dismissed for ${batter.runs}.`] : [])];
+        for (const made of false_) assert.equal(checkedSummary(first(made), facts), null, made);
       }
     }
   }

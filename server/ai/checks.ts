@@ -13,7 +13,7 @@ const NEVER = /\b(records?|career|debut|milestones?|hat[- ]?tricks?|personal bes
 const EARLIER = /\b(another|again|back[- ]to[- ]back|consecutive|successive|in a row|twice|thrice)\b/i;
 
 /** Counting earlier events ("his second six", "his 1st four"): the facts never show those. */
-const COUNTED = /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))\s+(fours?|six(?:es)?|boundar\w*|wickets?|dots?|dot balls?|times?|maximums?)\b/gi;
+const COUNTED = /\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))\s+(fours?|six(?:es)?|boundar\w*|wickets?|dots?|dot balls?|times?|maximums?|catch(?:es)?)\b/gi;
 const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
 
 /**
@@ -115,10 +115,10 @@ function scoreIn(facts: object): { runs: number; wickets: number } | null {
   return parts ? { runs: Number(parts[1]), wickets: Number(parts[2]) } : null;
 }
 
-/** The scores of the batters in the facts who are out ("44"): a summary's top batters show them. */
-function outScoresIn(facts: object): Set<string> {
-  const batters = (facts as { topBatters?: { runs: number; out: string }[] }).topBatters ?? [];
-  return new Set(batters.filter((line) => line.out !== 'not out').map((line) => String(line.runs)));
+/** The batters in the facts who are out, with their scores: a summary's top batters show them. */
+function outBattersIn(facts: object): { name: string; runs: string }[] {
+  const batters = (facts as { topBatters?: { name: string; runs: number; out: string }[] }).topBatters ?? [];
+  return batters.filter((line) => line.out !== 'not out').map((line) => ({ name: line.name, runs: String(line.runs) }));
 }
 
 /**
@@ -168,25 +168,33 @@ export function problemWith(text: string, facts: object, allowed: string[] = [])
   for (const match of text.matchAll(COUNTED)) {
     const [counted, nth, thing] = match;
     const n = ORDINALS.includes(nth!.toLowerCase()) ? ORDINALS.indexOf(nth!.toLowerCase()) + 1 : parseInt(nth!, 10);
-    // "Their third wicket" and "the third wicket falls" are right when the score shows 3 down.
-    // "His third wicket", "Raj's third wicket" and "the third wicket for Raj" are a bowler's count.
-    // "Their third wicket for 85" is the team's score when it fell.
+    // "Their third wicket", "the third wicket falls", "Third wicket down!" and "they lose a third
+    // wicket" are right when the score shows 3 down. "His third wicket", "Raj's third wicket" and
+    // "the third wicket for Raj" are a bowler's count. "Their third wicket for 85" is the team's
+    // score when it fell.
+    const before = text.slice(0, match.index);
     const teamWicket = thing!.toLowerCase().startsWith('wicket') && n === score?.wickets
-      && /\b(their|the)\s+$/i.test(text.slice(0, match.index))
+      && (/(^|[.!?:;])\s*$/.test(before) || /\b(their|the|los(e|es|ing|t) a)\s+$/i.test(before))
       && !/^\s+for\b(?!\s+\d)/i.test(text.slice(match.index + counted!.length));
     if (!teamWicket) return `"${counted}" is not something the facts can show`;
   }
-  const outScores = outScoresIn(facts);
+  const outBatters = outBattersIn(facts);
   const batRuns = (facts as { batRuns?: unknown }).batRuns;
   for (const match of text.matchAll(BATTER_SCORE)) {
     const scored = match[1]?.toLowerCase(); // "12", "twelve" or "six", and none for "a duck"
     // "Charges out for six" is the shot, on a ball hit for six. In digits, "out for 6" is a score.
     if ((scored === 'four' || scored === 'six') && NUMBER_WORDS[scored] === batRuns) continue;
+    // "Fell for one of the oldest tricks" is not a score.
+    if (scored === 'one' && /^\s+of\b/i.test(text.slice(match.index + match[0].length))) continue;
     const runs = scored === undefined ? null : String(NUMBER_WORDS[scored] ?? scored);
     // "All out for 140" is the team's total, which the facts do show once all 10 are out.
     if (score?.wickets === 10 && runs === String(score.runs)) continue;
-    // A summary shows its top batters' scores: "dismissed for 44" is right if one of them was out for 44.
-    if (runs !== null && outScores.has(runs)) continue;
+    // A summary shows its top batters' scores: "Rana was dismissed for 44" is right if Rana was
+    // out for 44. The batter must be named before it, so 44 can't be given to anyone else.
+    const earlier = text.slice(0, match.index);
+    const theirs = (batter: { name: string; runs: string }) =>
+      batter.runs === runs && batter.name.split(' ').some((part) => new RegExp(`\\b${part}\\b`, 'i').test(earlier));
+    if (runs !== null && outBatters.some(theirs)) continue;
     return `"${match[0]}" is a batter's score, which the facts don't show`;
   }
   for (const [pattern, name] of MILESTONES) {
