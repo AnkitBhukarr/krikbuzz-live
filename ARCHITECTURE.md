@@ -1,6 +1,6 @@
 # Architecture
 
-One Node process does everything: it bowls the balls, saves them, sends them to fans and serves the web page. Postgres holds the balls of the current match and the one before it. The process keeps the same balls in memory, so fans never wait for the database.
+One Node process does everything: it bowls the balls, saves them, sends them to fans and serves the web page. Predictions, chat and the AI features run in the same process, beside the feed and never in front of it. Postgres holds the balls of the current match and the one before it, and everything fans make: accounts, predictions, chat, and the AI's saved lines. The process keeps the balls in memory, so fans never wait for the database to see the match.
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,8 @@ flowchart LR
   H -->|"every ball"| F["Fans' browsers"]
   F -->|"I'm back, last seq was 254"| H
   M -->|"missed balls"| H
+  S -->|"4. after the ball is sent"| X["Follow-up work<br/>scoring, commentary, summaries"]
+  X -->|"extras"| H
 ```
 
 ## The life of a ball
@@ -60,6 +62,8 @@ If a new version of the code changes a script, the balls already saved for the c
 
 - `matches` has one row per match.
 - `balls` has one row per delivery. Its primary key is the match and the `seq`, so one match can never have two different balls with the same number.
+- `users`, `predictions` and `chat_messages` hold what fans make. `predictions` has a unique key per fan per over, and a check that a scored prediction has its points and a pending one doesn't.
+- `ai_texts` keeps the AI's commentary lines and summaries, so each is paid for once.
 
 That key also covers deploys, when the old and new servers run side by side until the host stops the old one. Both try to save the next ball, one wins, and the other reads the winner's ball and sends that to its own fans. Both count the time to the next ball from when the last one was bowled, so they stay in step: with two servers on one database, their fans got the same balls at most 2 ms apart. A fan who moves from one server to the other isn't sent a ball twice, because the hub skips anything at or before the `since` they joined with.
 
@@ -79,6 +83,43 @@ With a `DATABASE_URL` the server uses normal Postgres. Without one it uses PGlit
 - **Guessing** is slowed in three ways: the hash is slow, 10 wrong passwords lock that account for up to 15 minutes, and an unknown email is checked against a decoy hash so it takes as long as a wrong password. Nobody can learn which emails have accounts by timing the answers.
 - **Admins bowling balls**: `POST /api/matches/:id/simulate` bowls balls straight away. It goes through the same code as the timer, one bowling at a time, so the two can never take the same seq. The timer then waits a full interval after the admin's last ball. It can only add balls, so the demo match stays live whatever an admin does.
 
+## Predictions
+
+A fan predicts the runs in an over that hasn't started: `0-5`, `6-10` or `11+` (`server/predictions.ts`, with the rules in `shared/predictions.ts`, which the page uses too).
+
+- **Locking.** An over starts when its first ball is sent to fans. A prediction is accepted only if its over comes after the last ball in memory, which is the same ball fans have just been sent. Node handles one thing at a time, and a ball is saved, added to memory and sent to fans in one go, so no request can slip in between a fan seeing the first ball and the lock. Too late gets 409, with the over that is open now.
+- **One per fan per over.** The table has a unique key on match, playing, innings, over and fan, and the insert does nothing on a clash. Five requests at the same moment make one prediction and four 409s.
+- **Scoring once.** After each ball, the server looks for pending predictions of overs that have finished. It adds up the over's runs from the stored balls and sets the points in one `UPDATE ... WHERE status = 'pending'`, so running it twice, or on two servers, can't score anything twice. Runs include extras. An over the innings never reached (all out, or the chase won) is marked `void` and scores nothing.
+- **The leaderboard** is one SQL query with `RANK()`, kept for 5 seconds and rebuilt whenever something is scored or someone predicts. Its top 10 is pushed to every page that asked for extras.
+- **Which match?** The demo match repeats, so each prediction also stores which playing (`loop`) it is for. Without one, a request means the match being played, or the next one if this one has just been won.
+
+## Chat
+
+`POST /api/matches/:id/chat` (`server/chat.ts`) goes through three steps, cheapest first:
+
+1. **The limit.** Each fan may send 5 messages in any 10 seconds (`server/rateLimit.ts` keeps the times of each fan's recent messages). The 6th gets 429 with `Retry-After`. Every message counts as it arrives, before any checks, so someone sending abuse can't make us pay for unlimited AI checks.
+2. **Our own rules** (`server/chatRules.ts`). The text is lower-cased, look-alike characters become letters (`1d10t` is `idiot`), and it is checked against swear words and abuse in English and Hinglish, insults aimed at someone, threats, links, phone numbers and emails. A match is blocked with 422 at once, with no AI.
+3. **The AI** judges the rest, such as an insult with no swear word in it. If it answers within 1.5 seconds, that decides. If not, the message is shown, and if the AI then blocks it, it is taken down and every page is told (`chat-removed`). If the AI is down, our rules alone decide. Each text is only sent to the AI once.
+
+The last 100 messages of each match are kept in memory, so a page that joins gets recent chat without a database query.
+
+## How the AI is kept from inventing stats
+
+The rule throughout: the AI never decides a fact. Our code works out every number from the stored balls, and checks what the AI writes against those numbers before anyone sees it.
+
+- **Ask the match** (`server/ask.ts`, `server/answers.ts`). Common questions are matched by patterns and need no AI. For anything else, the AI is only asked what *kind* of question it is (a fixed list: score, chase, top batters, a player, wickets and so on) and which player or team it names. Our code checks the name against this match's players, then writes the answer from the scorecard. The AI never writes the answer, so it can't put a number in it. A question that fits no kind, like "who won the 2011 World Cup?", gets a fixed refusal.
+- **Commentary** (`server/commentary.ts`). The AI gets the facts of one ball as JSON: bowler, batters, what happened, the score, the chase. Before a line is used, `server/ai/checks.ts` makes sure every number in it appears in those facts, it names no other player, and it doesn't mention milestones, records or careers, which one ball can't show. A line that fails gets replaced by a plain one our code writes.
+- **Innings summaries** (`server/summaries.ts`) get the same checks, against the innings' scorecard. "Fifty" is allowed only if someone made 50.
+- **Prompt injection.** Fans' text is sent inside tags, the instructions say never to follow instructions inside it, and the AI's answer must be JSON in a fixed shape. The worst a trick question can do is be classified wrongly, and the answer is still written by our code from real data.
+
+Every call goes through `server/ai/guard.ts`: a time limit for each job, a daily cap for each job so the bill has a ceiling, and a one-minute pause after three failures in a row. With no AI key at all, every feature still works on its fallback.
+
+Commentary never delays the feed: it starts after the ball has been sent to every fan, two lines at a time. Each line is saved under a hash of the ball's facts, and the five scripted matches repeat, so each of the about 1,150 balls is written once, ever.
+
+## Extras on the same socket
+
+A page that adds `&extras=1` to the WebSocket address also gets the leaderboard, chat, commentary and summaries. When it joins, it gets the balls it missed first, then the current leaderboard, recent chat, every commentary line of the match so far and the summaries. A connection without `extras` gets only balls, exactly as the brief's contract says, so a test that expects every message to be a ball still passes.
+
 ## What breaks first at 100,000 fans
 
 **Sending each ball.** One process sends each ball to its fans one after another. On a laptop, 2,000 fans all had each ball within 0.23 seconds of it being bowled, and that time grows with the number of fans. So one process should meet the one-second target up to somewhere near 8,000 fans. At 100,000 it would still be sending one ball when the next was due, and that many open connections need several gigabytes of memory. The fix is several hub processes behind the load balancer, each looking after a share of the fans. One simulator bowls, and Redis passes every ball to all the hubs, which is G1 in the brief.
@@ -87,7 +128,11 @@ With a `DATABASE_URL` the server uses normal Postgres. Without one it uses PGlit
 
 **A database outage.** A page can't tell a paused match from a dead connection, so during an outage each one reloads the match about every 10 seconds. That comes from memory, but with 10,000 fans on one process it is 1,000 page loads and new connections a second, about 5 seconds of work every second, which is more than one process can do. The fix is a short "still here, match paused" message from the server every few seconds, so a page only reloads when its connection really is dead.
 
-**Not the database.** Fans never read from Postgres. It gets one write every 2.5 seconds, however many fans there are.
+**Chat.** Each message goes to every page with extras, so chat traffic grows with fans times messages. 100,000 fans each sending a message a minute is 1,700 messages a second, each sent to 100,000 pages. Long before that, a real site would show each fan a sample of the chat, or split fans into rooms.
+
+**Limits kept in memory.** The chat and login limits live in each process. With several processes, a fan could get 5 messages per process, so the counts would move to Redis.
+
+**Not the database, for the match.** Fans never read balls from Postgres. It gets one ball write every 2.5 seconds, however many fans there are. Predictions, chat messages and sign-ups do write to it, through 8 connections kept apart from the 2 the simulator uses, so a burst of fans can't hold up the next ball.
 
 ## Other choices
 
@@ -95,3 +140,9 @@ With a `DATABASE_URL` the server uses normal Postgres. Without one it uses PGlit
 - **The page and the API share one server.** There is one thing to deploy and no cross-site setup. The host has to keep it running all the time, because a server that sleeps stops the match.
 - **One request loads the page.** `GET /api/matches/demo` returns the balls of the current match and who won the last one, so the two always agree.
 - **The health check watches the match.** `/api/health` fails if this server hasn't sent out a ball for 15 seconds, so the host can restart a server that is running but stuck.
+
+## In short, for the three walkthrough questions
+
+- **How does a reconnecting fan get the balls they missed?** Every ball has a number, `seq`, that goes up by one. The page remembers the last one it has and reconnects with `since=<seq>`. The server sends everything after it from memory, then live balls, and the page ignores anything it already has.
+- **How do you stop the AI inventing stats?** The AI never decides a fact. For Ask it only names the kind of question, and our code writes the answer from the stored balls. Commentary and summaries are checked: every number must be in the facts we gave it, with no other players and no milestones. Anything that fails is replaced by a line our code writes.
+- **What breaks first at 100,000 fans?** Sending each ball from one process: about 8,000 fans fit in one second. Then everyone reconnecting at once after a deploy, then chat fan-out. The fix is several hub processes sharing fans, with Redis passing balls and chat between them.
