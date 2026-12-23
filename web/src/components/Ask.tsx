@@ -36,8 +36,13 @@ export function Ask({ session }: { session: Session | null }) {
     const trimmed = asked.trim();
     if (!trimmed || busyNow.current) return;
     busyNow.current = true;
-    microphone.current?.abort();
+    const listeningNow = microphone.current;
     microphone.current = null;
+    try {
+      listeningNow?.abort();
+    } catch {
+      // It had stopped already. Nothing must keep the question from being asked.
+    }
     setBusy(true);
     setError(null);
     const result = await call<{ answer: string; refused: boolean }>('/api/matches/demo/ask', {

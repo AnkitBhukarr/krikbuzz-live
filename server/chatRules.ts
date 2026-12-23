@@ -76,10 +76,10 @@ const DOMAIN = /\b[\w-]+\.(com|net|org|io|xyz|ly|app|link|gg|COM|NET|ORG|IO|XYZ|
 const EMAIL = /\S+@[\w-]+(\.[\w-]+)*\.[a-z]{2,}\b/i;
 // Hidden letters our word rules can't see once the mask is dropped: "f***", "c*nt".
 const MASKED = /\bf\*{2,}|\bc[*#@._-]+n+t/i;
-// Characters put inside a word to hide letters: "f*ck", "f#ck", "f-ck", "b_tch". A dot only after
-// one or two letters ("f.ck", "sh.t"), because people also leave out the space after a full stop:
-// "a bit.Chahal should bowl" must not read as a swear word.
-const MASKS = /(?<=\p{L})[*#@_-]+(?=\p{L})|(?<=(?:^|\P{L})\p{L}{1,2})\.(?=\p{L})/gu;
+// Characters put inside a word to hide letters: "f*ck", "f#ck", "f-ck", "b_tch", "f%ck". A dot,
+// comma or apostrophe only after one or two letters ("f.ck", "f'ck", "sh,t"): people also leave out
+// the space after a full stop or comma ("a bit.Chahal should bowl"), and "who're" is not a swear word.
+const MASKS = /(?<=\p{L})[*#@_%^+~-]+(?=\p{L})|(?<=(?:^|\P{L})\p{L}{1,2})[.,'\u2019](?=\p{L})/gu;
 
 // A run of digits as people write phone numbers: "9876543210", "98765 43210", "987 654 3210",
 // "98-76-54-32-10", "+44 7911 123456". Groups after a space have 3 or more digits, so a list of

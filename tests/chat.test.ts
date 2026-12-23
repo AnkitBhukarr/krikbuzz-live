@@ -92,6 +92,8 @@ test('our rules leave cricket talk alone', () => {
     'Won it.Net run rate up',
     'Well-played, follow-on avoided, hat-trick ball next',
     'Mr.Kohli and A.B. de Villiers',
+    "who're you supporting? we're with Kochi, it's close",
+    'Kohli,Chahal and Bumrah',
   ]) {
     assert.equal(breaksRules(text), null, text);
   }
@@ -230,6 +232,9 @@ test('our rules see through stars, other masks and hidden characters', async (t)
     'f-ck you',
     'f_ck you',
     'f-u-c-k you',
+    'f%ck you',
+    "f'ck you",
+    'f+ck you',
     'c.nt',
     'b-tch',
     'a--hole',
