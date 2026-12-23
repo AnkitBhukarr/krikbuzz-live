@@ -45,6 +45,8 @@ While changing code, run `npm run dev` for the server and `npm run dev:web` for 
 | `AI_MODEL` | `claude-opus-5-5` | The Claude model to use |
 | `AI` | on | `off` turns the AI off even when a key is set |
 
+To check a new key or model, `node scripts/checkAi.ts` gives the AI each of its jobs once (a few cents) and prints what came back and whether our checks accept it.
+
 Before going live, `node scripts/warmAi.ts` writes the commentary for every scripted ball in advance (about 1,150 lines, a one-off cost of a few dollars), so fans see AI lines from the start. It skips lines already written.
 
 Hosted Postgres usually needs an encrypted connection, and the `pg` library checks the database's certificate fully, even for `sslmode=require`. Some hosts, such as Aiven, DigitalOcean and Supabase, sign it with their own certificate authority, and then the connection is refused. Either set `NODE_EXTRA_CA_CERTS` to the host's CA certificate file, so the check passes, or add `?sslmode=no-verify` to the URL, which encrypts without checking. While the database can't be reached, the server logs the error and tries again every 2 seconds.
@@ -137,7 +139,7 @@ The demo match has the id `demo`. A ball looks like this:
 | `shared/` | The cricket rules, used by the server, the page and the tests |
 | `web/` | The page, in React |
 | `tests/` | Tests for the scoring, the API, replays, the simulator and the page's live feed |
-| `scripts/` | The load test |
+| `scripts/` | The load test, the AI check and the commentary warm-up |
 
 ## Where AI was used
 
