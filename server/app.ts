@@ -5,6 +5,7 @@ import { authRoutes, refuse, requireAdmin, requireUser } from './auth.ts';
 import { askRoutes, type Ask } from './ask.ts';
 import { chatRoutes, type Chat } from './chat.ts';
 import type { LiveMatch } from './liveMatch.ts';
+import type { Summaries } from './summaries.ts';
 import { parseSince } from './parseSince.ts';
 import { bodyOf, predictionRoutes, toInt, type Predictions } from './predictions.ts';
 import type { Simulator } from './simulator.ts';
@@ -24,6 +25,7 @@ export interface AppParts {
   predictions: Predictions;
   chat: Chat;
   ask: Ask;
+  summaries: Summaries;
   /** False once the match has stopped, so the host can restart us. */
   isHealthy: () => boolean;
   /** How many proxies stand between visitors and us. Hosts have one. */
@@ -32,7 +34,7 @@ export interface AppParts {
 
 /** The HTTP side of the server. */
 export function createApp(parts: AppParts): Express {
-  const { matches, simulators, users, tokens, predictions, chat, ask, isHealthy } = parts;
+  const { matches, simulators, users, tokens, predictions, chat, ask, summaries, isHealthy } = parts;
   const app = express();
   app.disable('x-powered-by');
   // Without this, every visitor would seem to come from the host's proxy, and the limits per
@@ -72,6 +74,12 @@ export function createApp(parts: AppParts): Express {
   app.use('/api/matches', predictionRoutes(matches, predictions, tokens));
   app.use('/api/matches', chatRoutes(matches, chat, tokens));
   app.use('/api/matches', askRoutes(matches, ask, tokens));
+
+  app.get('/api/matches/:id/summaries', (req, res) => {
+    const match = matches.get(String(req.params.id));
+    if (!match) return refuse(res, 404, 'Match not found');
+    res.json({ summaries: summaries.for(match) });
+  });
 
   // Admins only. Bowls balls straight away, for example to finish an over during a demo. It
   // can only add balls, never pause or rewind the match, so the demo stays live whatever an

@@ -8,11 +8,13 @@ import { createApp } from './app.ts';
 import { readEmail } from './auth.ts';
 import { BallStore } from './ballStore.ts';
 import { Chat } from './chat.ts';
+import { Commentary } from './commentary.ts';
 import type { Db } from './db.ts';
 import { Hub } from './hub.ts';
 import { hashPassword } from './passwords.ts';
 import { Predictions, type LeaderRow } from './predictions.ts';
 import { Simulator } from './simulator.ts';
+import { Summaries } from './summaries.ts';
 import { Tokens } from './tokens.ts';
 import { UserStore } from './users.ts';
 
@@ -56,11 +58,23 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
   const publishExtra = (matchId: string, message: object) => hub.publishExtra(matchId, message);
   const chat = new Chat(db, guard, publishExtra);
   await chat.load([...matches.keys()]);
+  const commentary = new Commentary(db, guard, publishExtra);
+  const summaries = new Summaries(db, guard, publishExtra);
+  for (const match of matches.values()) {
+    await commentary.load(match);
+    await summaries.load(match);
+  }
 
-  const hub: Hub = new Hub(matches, (matchId) => [
-    { type: 'leaderboard', matchId, top: leaders.get(matchId) ?? [] },
-    ...chat.recent(matchId).map((message) => ({ type: 'chat', ...message })),
-  ]);
+  // What a page that asked for extras gets when it joins, after any balls it missed.
+  const hub: Hub = new Hub(matches, (matchId) => {
+    const match = matches.get(matchId)!;
+    return [
+      { type: 'leaderboard', matchId, top: leaders.get(matchId) ?? [] },
+      ...chat.recent(matchId).map((message) => ({ type: 'chat', ...message })),
+      { type: 'commentary', matchId, lines: commentary.linesFor(match) },
+      ...summaries.for(match).map((summary) => ({ type: 'summary', ...summary })),
+    ];
+  });
   predictions.onLeaderboard = (matchId, top) => {
     leaders.set(matchId, top);
     hub.publishExtra(matchId, { type: 'leaderboard', matchId, top });
@@ -69,7 +83,10 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
   /** Work that follows a ball. It starts only after every fan has been sent the ball. */
   function afterBall(ball: Ball): void {
     const match = matches.get(ball.matchId);
-    if (match) predictions.scoreLater(match);
+    if (!match) return;
+    predictions.scoreLater(match);
+    commentary.add(ball);
+    summaries.add(match, ball);
   }
 
   let lastBallAt = Date.now();
@@ -93,6 +110,7 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     predictions,
     chat,
     ask: new Ask(guard),
+    summaries,
     isHealthy,
     trustProxy,
   });
@@ -123,6 +141,8 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
       await simulator.stop();
       await predictions.stop();
       await chat.stop();
+      await commentary.stop();
+      await summaries.stop();
       hub.close();
       // Requests in progress may finish, but a slow one must not hold up a deploy.
       setTimeout(() => server.closeAllConnections(), 2_000).unref();

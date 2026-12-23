@@ -14,7 +14,8 @@ Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](A
 | Sign-up, login and admin role | Done |
 | Over predictions and leaderboard | Done |
 | Fan chat with moderation | Done (AI moderation switches on with the AI service) |
-| AI commentary and "Ask the match" | Next |
+| AI commentary and "Ask the match" | Done (the AI parts switch on with the AI service) |
+| AI innings summary (good to have) | Done |
 
 ## Run it
 
@@ -59,7 +60,7 @@ The load test needs the server running. It connects 50 fans for 30 seconds and c
 | `GET /api/matches` | `{ "matches": [...] }` |
 | `GET /api/matches/:id` | `{ "match": { "id", "name", "previousResult", "balls" } }`: every ball of the match being played now, and who won the one before |
 | `GET /api/matches/:id/balls?since=<seq>` | `{ "balls": [...] }`, every ball after `seq` |
-| `WS /ws?matchId=<id>&since=<seq>` | Every ball after `seq`, then each new one live. Leave out `since` for live balls only. Add `&extras=1` to also get the leaderboard (`"type": "leaderboard"`) and, later, chat and commentary. Without it, every message is a ball. |
+| `WS /ws?matchId=<id>&since=<seq>` | Every ball after `seq`, then each new one live. Leave out `since` for live balls only. Add `&extras=1` to also get the leaderboard (`"type": "leaderboard"`), chat (`"chat"`, `"chat-removed"`), commentary (`"commentary"`, with `lines: [{ seq, text, source }]`) and innings summaries (`"summary"`). On joining, such a page gets the current leaderboard, recent chat, every commentary line of the match so far and its summaries, after the balls it missed. Without `extras`, every message is a ball. |
 | `POST /api/auth/signup` `{ email, password, name }` | `201 { "token", "user": { "id", "email", "name", "role" } }`. 400 if a field is wrong (the password needs 6 to 200 characters), 409 if the email already has an account in any mix of capitals. The email comes back as typed. Without a name, the start of the email is used. |
 | `POST /api/auth/login` `{ email, password }` | `200 { "token", "user" }`, or 401 for a wrong email or password. After 10 wrong passwords in 15 minutes, that account gets 429 for a while, and so does a network after 50. |
 | `GET /api/auth/me` | `{ "user": { "id", "name", "role" } }` for a valid token, otherwise 401 |
@@ -69,11 +70,16 @@ The load test needs the server running. It connects 50 fans for 30 seconds and c
 | `GET /api/matches/:id/leaderboard?limit=` | `{ "leaderboard": [{ "rank", "userId", "name", "points", "predictions", "exact", "close" }], "me" }`, best first. Everyone who has predicted is on it, from their first prediction. `limit` defaults to 500. `me` is your row if you send a token. |
 | `POST /api/matches/:id/chat` `{ text }` | `201 { "message": { "id", "matchId", "user": { "id", "name" }, "text", "createdAt" } }`. 400 for empty text or more than 280 characters, 429 after 5 messages in 10 seconds, 422 `{ "error", "category" }` when moderation blocks it. Needs a token. `message` works as another name for `text`. |
 | `GET /api/matches/:id/chat?since=<id>` | `{ "messages": [...] }`: the newest 50 after message `since`, oldest first |
+| `GET /api/matches/:id/summaries` | `{ "summaries": [{ "loop", "innings", "headline", "highlights", "source" }] }` for each finished innings of this match and the one before |
 | `POST /api/matches/:id/ask` `{ question }` | `200 { "answer", "refused", "asOf": { "seq", "innings", "overs" } }`. No token needed. `refused` is true when the match data can't answer the question. `asOf` is the ball the answer is up to date with. 400 for an empty question or more than 300 characters, 429 after 30 questions a minute, or 10 a minute that need the AI. |
 
 Send the token as `Authorization: Bearer <token>`. A token lasts 7 days. Every 429 says when to try again, in a `Retry-After` header and a `retryAfter` field, in seconds.
 
 **Chat moderation.** Our own rules come first: swear words and abuse in English and Hinglish (including spellings like "fuuuck" or "1d10t"), insults aimed at someone ("you idiot"), threats, links, phone numbers and emails. They answer instantly and work without AI. Then the AI judges what is left. If it hasn't answered within 1.5 seconds, the message is shown, and taken down again (`"type": "chat-removed"`) if the AI then blocks it. Every message counts toward the limit, blocked or not. Criticising the cricket is fine; abuse aimed at people is not.
+
+**Commentary.** Every ball gets one line, written from that ball's own facts: who bowled to whom, what happened, the score, and the chase. It is written after the ball has gone to every fan, two at a time, so a slow or broken AI can't hold up the feed. Before a line is used, our code checks that every number in it is in the facts, that it names no other player, and that it claims no milestones or records. A line that fails, or that the AI can't write in 8 seconds, is replaced by a plain one our code writes (`"source": "plain"`). Each line is saved, and the scripts repeat, so after the first 48 minutes no new lines are needed.
+
+**Innings summaries.** When an innings ends, the AI writes a headline and three highlights from that innings' scorecard, with the same checks (it may say "fifty" only if someone made 50). Otherwise our code writes them.
 
 **Ask the match.** Common questions (the top scorer, the score, wickets, who is batting, the chase, who won the last match) are matched by patterns and answered without AI. For any other question, the AI only picks which kind of question it is, from a fixed list, and which player or team it names. Our code checks the name against the match's players, then writes the answer from the scorecard, so every number in an answer comes from the stored balls. A question that fits no kind, or names someone not in this match, gets a fixed refusal.
 

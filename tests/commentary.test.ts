@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { problemWith } from '../server/ai/checks.ts';
+import { factsOf } from '../server/commentary.ts';
+import { scriptFor } from '../server/matchScript.ts';
+import { inningsFacts, plainSummary } from '../server/summaries.ts';
+import type { Ball } from '../shared/cricket.ts';
+import { FakeAi } from './fakeAi.ts';
+import { adminToken, db, get, launch, post, until, watch, type Server } from './helpers.ts';
+
+type Message = { type: string; lines?: { seq: number; text: string; source: string }[]; [key: string]: unknown };
+const SCRIPT = scriptFor(0).deliveries;
+const FOUR = SCRIPT.find((delivery) => delivery.batRuns === 4 && delivery.extraType === null)!;
+
+async function bowl(server: Server, balls: number): Promise<Ball[]> {
+  const answer = await post(server, '/api/matches/demo/simulate', { balls }, await adminToken(server));
+  assert.equal(answer.status, 200);
+  return answer.body.balls;
+}
+
+/** Every commentary line a page has been sent, by seq. */
+function linesOn(page: { balls: unknown[] }): Map<number, { seq: number; text: string; source: string }> {
+  const lines = new Map<number, { seq: number; text: string; source: string }>();
+  for (const message of page.balls as Message[]) if (message.type === 'commentary') for (const line of message.lines!) lines.set(line.seq, line);
+  return lines;
+}
+
+test('our checks accept what the facts say and nothing more', () => {
+  const facts = factsOf(FOUR);
+  const { bowler, striker } = facts;
+  assert.equal(problemWith(`${bowler} drops short and ${striker} pulls it away for 4!`, facts), null);
+  assert.equal(problemWith(`Glorious from ${striker.split(' ')[0]}, ${facts.battingTeam} move to ${facts.score}.`, facts), null);
+  const other = scriptFor(0).deliveries.map((d) => d.bowler).find((name) => name !== bowler && name !== striker && name !== facts.nonStriker)!;
+  for (const [text, why] of [
+    [`${striker} hits his 3rd four of the over`, /number 3/],
+    [`${striker} races to a fifty with that four`, /fifty/],
+    [`${other.split(' ')[1]} will be pleased with that`, /not in the facts/],
+    [`${striker} is on a hat-trick of boundaries`, /hat-trick/],
+    [`Best shot of his career from ${striker}`, /career/],
+  ] as const) {
+    assert.match(problemWith(text, facts) ?? 'accepted', why, text);
+  }
+  assert.equal(problemWith('He reaches fifty', {}, ['fifty']), null, 'a milestone the facts show is allowed');
+});
+
+test('every ball gets a line of commentary, sent after the ball and never holding it up', async (t) => {
+  const ai = new FakeAi();
+  ai.delayMs = 300;
+  const server = await launch(t, 60_000, db, ai);
+  const page = await watch(t, server, '&extras=1&since=0');
+  const plain = await watch(t, server, '&since=0');
+
+  const started = Date.now();
+  const balls = await bowl(server, 5);
+  await until(() => page.balls.filter((message) => (message as unknown as Message).type === 'ball').length >= 6, 'the balls');
+  assert.ok(Date.now() - started < 1_000, 'the balls came straight away, before any commentary');
+  await until(() => linesOn(page).size >= 6, 'a line for every ball');
+
+  for (const ball of balls) {
+    const line = linesOn(page).get(ball.seq)!;
+    assert.equal(line.source, 'ai');
+    assert.equal(line.text, `${ball.bowler} to ${ball.striker}: ${factsOf(ball).what}.`);
+  }
+  assert.ok(plain.balls.every((message) => (message as unknown as Message).type === 'ball'), 'plain connections get only balls');
+
+  // A page that joins now gets every line so far, in one message.
+  const later = await watch(t, server, '&extras=1');
+  await until(() => linesOn(later).size >= 6, 'the lines so far, on joining');
+});
+
+test('lines the AI gets wrong, or can not write, are replaced with a plain line', async (t) => {
+  const ai = new FakeAi();
+  ai.commentary = (facts) => `${facts.striker} brings up 1000 runs for the season!`;
+  const server = await launch(t, 60_000, db, ai);
+  const page = await watch(t, server, '&extras=1&since=0');
+  const [ball] = await bowl(server, 1);
+  await until(() => linesOn(page).has(ball!.seq), 'the line');
+  assert.deepEqual(linesOn(page).get(ball!.seq), { seq: ball!.seq, text: `${ball!.bowler} to ${ball!.striker}: ${factsOf(ball!).what}.`, source: 'plain' });
+
+  ai.failing = true;
+  const [next] = await bowl(server, 1);
+  await until(() => linesOn(page).has(next!.seq), 'the line when the AI fails');
+  assert.equal(linesOn(page).get(next!.seq)!.source, 'plain');
+});
+
+test('a line is written once and kept, so a restart or a replay of the script costs nothing', async (t) => {
+  const ai = new FakeAi();
+  const first = await launch(t, 60_000, db, ai);
+  const page = await watch(t, first, '&extras=1&since=0');
+  await bowl(first, 4);
+  await until(() => linesOn(page).size >= 5, 'the lines');
+  const written = ai.count('commentate');
+  assert.equal(written, 5);
+  await first.stop();
+
+  const second = await launch(t, 60_000, db, ai);
+  const again = await watch(t, second, '&extras=1&since=0');
+  await until(() => linesOn(again).size >= 5, 'the saved lines');
+  assert.ok([...linesOn(again).values()].every((line) => line.source === 'ai'));
+  assert.equal(ai.count('commentate'), written, 'no line was written twice');
+});
+
+test('each finished innings gets a headline and three highlights', async (t) => {
+  const firstInnings = SCRIPT.filter((delivery) => delivery.innings === 1).length;
+  const ai = new FakeAi();
+  ai.summary = (facts) => {
+    const batter = (facts.topBatters as { name: string; runs: number }[])[0]!;
+    return { headline: `${facts.battingTeam} post ${facts.score}`, highlights: [`${batter.name} made ${batter.runs}`, 'A tidy effort in the field', 'Plenty to chase'] };
+  };
+  const server = await launch(t, 60_000, db, ai);
+  const page = await watch(t, server, '&extras=1');
+  // The server bowls the first ball itself when it starts.
+  for (let left = firstInnings - 1; left > 0; left -= 60) await bowl(server, Math.min(60, left));
+
+  await until(() => page.balls.some((message) => (message as unknown as Message).type === 'summary'), 'the summary');
+  const summary = page.balls.find((message) => (message as unknown as Message).type === 'summary') as unknown as Message;
+  const facts = inningsFacts(SCRIPT.slice(0, firstInnings).map((delivery, index) => ({ type: 'ball', matchId: 'demo', seq: index + 1, loop: 0, at: '', ...delivery })));
+  assert.equal(summary.headline, `${facts.battingTeam} post ${facts.score}`);
+  assert.equal((summary.highlights as string[]).length, 3);
+  assert.equal(summary.source, 'ai');
+  assert.deepEqual((await get(server, '/api/matches/demo/summaries')).body.summaries, [{ ...summary, type: undefined }].map(({ type, ...rest }) => rest));
+
+  // Without the AI, the summary is written by our code from the same facts.
+  const plain = plainSummary(facts);
+  assert.ok(plain.headline.startsWith(`${facts.battingTeam} ${facts.score} in ${facts.overs} overs`));
+  assert.equal(plain.highlights.length, 3);
+});
