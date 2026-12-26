@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { describeBall, OVERS_PER_INNINGS, BALLS_PER_OVER, type Ball, type Delivery } from '../shared/cricket.ts';
 import type { AiGuard } from './ai/guard.ts';
 import { oneLine, problemWith } from './ai/checks.ts';
@@ -17,6 +18,10 @@ const AT_ONCE = 2;
 /** Balls waiting for a line. Past this (an admin bowling 60 at once), the oldest get a plain line. */
 const MAX_WAITING = 20;
 const MAX_LENGTH = 160;
+/** Writing ahead: balls in one request, the wait before each request, and tries for each ball. */
+const AHEAD_AT_ONCE = 20;
+const AHEAD_WAIT_MS = 10_000;
+const AHEAD_TRIES = 3;
 
 /**
  * Everything the AI is told about a ball, taken from that ball alone. The same delivery in a
@@ -86,7 +91,8 @@ export class Commentary {
   readonly #written = new Map<string, string | null>();
   readonly #waiting: Ball[] = [];
   readonly #working = new Set<Promise<void>>();
-  #stopped = false;
+  readonly #stopping = new AbortController();
+  #ahead: Promise<void> = Promise.resolve();
 
   constructor(db: Db, ai: AiGuard, publish: (matchId: string, message: object) => void) {
     this.#db = db;
@@ -124,10 +130,64 @@ export class Commentary {
     this.#next();
   }
 
+  /**
+   * Starts writing the lines of the scripted balls before they are bowled, soonest first, many
+   * balls to a request. Asking about each ball as it is bowled would take 24 requests a minute,
+   * more than a free plan may allow. Lines already saved are skipped, so a restart carries on.
+   */
+  writeAhead(deliveries: Delivery[], waitMs = AHEAD_WAIT_MS): void {
+    this.#ahead = this.#writeAll(deliveries, waitMs).catch((error) => console.error('Could not write commentary ahead:', error));
+  }
+
+  async #writeAll(deliveries: Delivery[], waitMs: number): Promise<void> {
+    const waiting = new Map(deliveries.map((delivery) => [keyOf(factsOf(delivery)), { facts: factsOf(delivery), tries: 0 }]));
+    const saved = await this.#db.query<{ key: string; text: string | null }>(`SELECT key, value->>'text' AS text FROM ai_texts WHERE key LIKE 'commentary:%'`);
+    for (const { key, text } of saved) {
+      this.#written.set(key, text);
+      waiting.delete(key);
+    }
+
+    const stopping = this.#stopping.signal;
+    while (waiting.size > 0) {
+      await sleep(waitMs, undefined, { signal: stopping }).catch(() => {});
+      if (stopping.aborted) return;
+      if (!this.#ai.available('ahead')) continue; // paused after failures, or past today's limit
+      const batch = [...waiting].slice(0, AHEAD_AT_ONCE);
+      const facts = batch.map(([, ball]) => ball.facts);
+      const answers = await this.#ai.run('ahead', (ai, signal) => ai.commentateMany(facts, AbortSignal.any([signal, stopping])));
+      if (stopping.aborted) return;
+
+      for (const [index, [key, ball]] of batch.entries()) {
+        const answer = answers?.[index] ?? null;
+        const checked = answer === null ? null : checkedLine(answer, ball.facts);
+        waiting.delete(key);
+        if ((!checked || 'refused' in checked) && ball.tries + 1 < AHEAD_TRIES) {
+          waiting.set(key, { ...ball, tries: ball.tries + 1 }); // to the back of the queue
+        } else if (checked) {
+          await this.#save(key, checked).catch((error) => {
+            console.error('Could not save a commentary line. It will be written again:', error);
+            waiting.set(key, ball);
+          });
+        }
+        // With no answer in three tries, nothing is saved, and the AI is asked when the ball is bowled.
+      }
+    }
+  }
+
+  get #stopped(): boolean {
+    return this.#stopping.signal.aborted;
+  }
+
+  /** Remember what came of asking about a ball, so the AI is not asked about it again. */
+  async #save(key: string, checked: { text: string } | { refused: string }): Promise<void> {
+    await this.#db.query(`INSERT INTO ai_texts (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING`, [key, JSON.stringify(checked)]);
+    this.#written.set(key, 'text' in checked ? checked.text : null);
+  }
+
   async stop(): Promise<void> {
-    this.#stopped = true;
+    this.#stopping.abort();
     this.#waiting.length = 0;
-    await Promise.all(this.#working);
+    await Promise.all([this.#ahead, ...this.#working]);
   }
 
   #next(): void {
@@ -162,10 +222,7 @@ export class Commentary {
         const checked = checkedLine(answer, facts);
         if ('refused' in checked) console.warn(`Commentary for ball ${ball.seq} not used: ${checked.refused}.`);
         text = 'text' in checked ? checked.text : null;
-        await this.#db.query(`INSERT INTO ai_texts (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING`, [
-          key,
-          JSON.stringify(checked),
-        ]);
+        await this.#save(key, checked);
       }
     }
     if (text !== undefined) this.#written.set(key, text);

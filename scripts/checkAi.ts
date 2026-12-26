@@ -1,18 +1,18 @@
-// Gives the AI each of its four jobs once and prints what came back, how long it took, and
+// Gives the AI each of its jobs once and prints what came back, how long it took, and
 // whether our checks accept it. Run it after setting a new key or model, before the site
-// depends on it. It makes 6 small calls, which cost a few cents. It needs ANTHROPIC_API_KEY,
-// and AI_MODEL if the site sets one.
+// depends on it. It makes 7 small calls: free with Gemini, a few cents with Claude. It needs
+// GEMINI_API_KEY or ANTHROPIC_API_KEY, and AI_MODEL if the site sets one.
 //
 //   node scripts/checkAi.ts
-import { ClaudeAi } from '../server/ai/claude.ts';
+import { chooseAi } from '../server/ai/choose.ts';
 import { checkReading, normaliseQuestion } from '../server/ask.ts';
 import { checkedLine, factsOf } from '../server/commentary.ts';
 import { TEAMS, scriptFor } from '../server/matchScript.ts';
 import { checkedSummary, inningsFacts } from '../server/summaries.ts';
 import type { Ball } from '../shared/cricket.ts';
 
-if (!process.env.ANTHROPIC_API_KEY) throw new Error('Set ANTHROPIC_API_KEY first');
-const ai = new ClaudeAi(process.env.AI_MODEL || undefined);
+const ai = chooseAi();
+if (!ai) throw new Error('Set GEMINI_API_KEY or ANTHROPIC_API_KEY first');
 
 // The first scripted match, as the balls the site stores.
 const balls: Ball[] = scriptFor(0).deliveries.map((delivery, index) => ({
@@ -52,6 +52,15 @@ await check('commentary on a wicket', (signal) => ai.commentate(facts, signal), 
   const checked = checkedLine(answer, facts);
   return 'refused' in checked ? `our checks would not use it: ${checked.refused}` : null;
 });
+const several = balls.slice(0, 20).map(factsOf);
+await check('commentary on 20 balls at once', (signal) => ai.commentateMany(several, signal), (answers) => {
+  const problems = answers.flatMap((line, index) => {
+    const checked = line === null ? { refused: 'left out' } : checkedLine(line, several[index]!);
+    return 'refused' in checked ? [`ball ${index + 1}: ${checked.refused}`] : [];
+  });
+  // The site tries a refused ball twice more, so a few are fine.
+  return problems.length > 5 ? `our checks would not use ${problems.length} of 20: ${problems.join('; ')}` : null;
+});
 // The server sends the AI the question as it normalised it, so this does too.
 const ours = TEAMS[0].players[0]!;
 const question = normaliseQuestion(`How has ${ours} batted today?`);
@@ -67,5 +76,5 @@ await check('innings summary', (signal) => ai.summarizeInnings(innings, signal),
   checkedSummary(answer, innings) ? null : 'our checks would not use it (the reason is printed above)',
 );
 
-console.log(failed === 0 ? '\nAll six worked.' : `\n${failed} of 6 did not. The site still works: those features use their fallback.`);
+console.log(failed === 0 ? '\nAll seven worked.' : `\n${failed} of 7 did not. The site still works: those features use their fallback.`);
 process.exitCode = failed === 0 ? 0 : 1;

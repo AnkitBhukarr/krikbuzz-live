@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { ClaudeAi } from './ai/claude.ts';
+import { chooseAi } from './ai/choose.ts';
 import { MIN_PASSWORD } from './auth.ts';
 import { openDb } from './db.ts';
 import { startServer } from './startServer.ts';
@@ -29,7 +29,7 @@ if (ADMIN_PASSWORD && ADMIN_PASSWORD.length < MIN_PASSWORD) {
 
 // The AI service. Without a key, everything still works: chat uses only our own rules,
 // commentary and summaries are written by our code, and Ask answers the common questions.
-const ai = process.env.ANTHROPIC_API_KEY && process.env.AI !== 'off' ? new ClaudeAi(process.env.AI_MODEL || undefined) : null;
+const ai = chooseAi();
 
 const localData = fileURLToPath(new URL('../.data/postgres', import.meta.url));
 // Two sets of connections to one database: 2 that only the simulator uses, so the next ball
@@ -48,9 +48,10 @@ const server = await startServer({
   admin: ADMIN_EMAIL && ADMIN_PASSWORD ? { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: ADMIN_NAME } : undefined,
   trustProxy: Number(process.env.TRUST_PROXY ?? 1),
   ai,
+  commentaryAhead: ai !== null,
 });
 console.log(
-  `Krikbuzz Live is on http://localhost:${server.port} (${databaseUrl ? 'Postgres' : 'local PGlite'}, ${ai ? 'AI on' : 'AI off: no ANTHROPIC_API_KEY'})`,
+  `Krikbuzz Live is on http://localhost:${server.port} (${databaseUrl ? 'Postgres' : 'local PGlite'}, ${ai ? 'AI on' : 'AI off'})`,
 );
 
 let stopping = false;

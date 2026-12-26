@@ -30,6 +30,10 @@ export class FakeAi implements MatchAi {
     return this.#answer('commentate', facts, signal, () => this.commentary(facts as Record<string, unknown>));
   }
 
+  commentateMany(balls: object[], signal: AbortSignal) {
+    return this.#answer('commentateMany', balls, signal, () => balls.map((facts) => this.commentary(facts as Record<string, unknown>)));
+  }
+
   readQuestion(question: string, _cast: { teams: string[]; players: string[] }, signal: AbortSignal) {
     return this.#answer('readQuestion', question, signal, () => this.reading(question));
   }

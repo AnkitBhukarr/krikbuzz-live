@@ -43,6 +43,8 @@ export interface MatchAi {
   moderate(text: string, signal: AbortSignal): Promise<Moderation>;
   /** One line of commentary, from the facts of one ball and nothing else. */
   commentate(facts: object, signal: AbortSignal): Promise<string>;
+  /** A line for each of several balls, in the same order. Null where the AI left one out. */
+  commentateMany(balls: object[], signal: AbortSignal): Promise<(string | null)[]>;
   /** Which of the INTENTS a question is, and which player or team it names. */
   readQuestion(question: string, cast: { teams: string[]; players: string[] }, signal: AbortSignal): Promise<QuestionReading>;
   /** A headline and three highlights for a finished innings, from its facts. */

@@ -70,9 +70,9 @@ export async function adminToken(server: Server): Promise<string> {
   return body.token;
 }
 
-export async function until(check: () => boolean, what: string): Promise<void> {
+export async function until(check: () => boolean | Promise<boolean>, what: string): Promise<void> {
   const deadline = Date.now() + 10_000;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline) assert.fail(`Timed out waiting for ${what}`);
     await sleep(5);
   }

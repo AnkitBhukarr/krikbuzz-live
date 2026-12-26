@@ -11,6 +11,7 @@ import { Chat } from './chat.ts';
 import { Commentary } from './commentary.ts';
 import type { Db } from './db.ts';
 import { Hub } from './hub.ts';
+import { SCRIPT_COUNT, scriptFor } from './matchScript.ts';
 import { hashPassword } from './passwords.ts';
 import { Predictions, type LeaderRow } from './predictions.ts';
 import { Simulator } from './simulator.ts';
@@ -35,10 +36,12 @@ interface ServerOptions {
   trustProxy?: number;
   /** The AI service, or null to run every feature on its fallback. */
   ai?: MatchAi | null;
+  /** Write the commentary of every scripted ball ahead of time. The live site does. */
+  commentaryAhead?: boolean;
 }
 
 /** Wire everything together. The tests start the same server the real site runs. */
-export async function startServer({ db, ballDb = db, port, ballIntervalMs, authSecret, admin, trustProxy = 1, ai = null }: ServerOptions) {
+export async function startServer({ db, ballDb = db, port, ballIntervalMs, authSecret, admin, trustProxy = 1, ai = null, commentaryAhead = false }: ServerOptions) {
   const store = new BallStore(ballDb);
   const users = new UserStore(db);
   if (admin) {
@@ -134,6 +137,13 @@ export async function startServer({ db, ballDb = db, port, ballIntervalMs, authS
     server.listen(port, resolve);
   });
   simulator.start();
+  if (commentaryAhead) {
+    // Every scripted ball in the order they will be bowled, so the ones already bowled come last.
+    const loop = demo.last?.loop ?? 0;
+    const played = demo.current.length;
+    const deliveries = Array.from({ length: SCRIPT_COUNT }, (_, index) => scriptFor(loop + index).deliveries).flat();
+    commentary.writeAhead([...deliveries.slice(played), ...deliveries.slice(0, played)]);
+  }
   // Overs that finished while the server was down are scored now.
   predictions.scoreLater(demo);
 

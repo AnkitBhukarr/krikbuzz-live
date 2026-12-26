@@ -33,3 +33,14 @@ test('each purpose has a daily limit, which starts again the next day (UTC)', as
   assert.equal(guard.available('moderation'), true, 'other purposes have their own limit');
   assert.equal(guard.available('summary', Date.now() + 24 * 60 * 60_000), true);
 });
+
+test('commentary may use only a share of each minute, so chat can always be judged', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 26, 12, 0, 1) });
+  const ai = new FakeAi();
+  const guard = new AiGuard(ai);
+  for (let i = 0; i < 20; i += 1) await guard.run('commentary', (ai, signal) => ai.commentate({}, signal));
+  assert.equal(ai.calls.length, 8);
+  assert.equal(guard.available('moderation'), true);
+  t.mock.timers.setTime(Date.UTC(2026, 11, 26, 12, 1, 0));
+  assert.equal(guard.available('commentary'), true, 'the next minute has its own share');
+});
