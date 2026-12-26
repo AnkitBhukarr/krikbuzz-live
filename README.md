@@ -6,7 +6,7 @@ Live: https://krikbuzz-live-production-2a0942db.up.railway.app
 
 Built for the India AI Open, Round 2 (Full Stack Developer). [ARCHITECTURE.md](ARCHITECTURE.md) explains how it works and why.
 
-## Progress
+## Feature status
 
 | Part of the brief | Status |
 | --- | --- |
@@ -32,6 +32,10 @@ npm start
 ```
 
 Then open http://localhost:8080.
+
+To change a setting, copy [.env.example](.env.example) to `.env` and edit it. `npm start` and `npm run dev` read that file.
+
+**Test logins.** For a fan, sign up on the page: any email works, and nothing is sent to it. For an admin on your own computer, `.env.example` has a ready-made one: `admin@krikbuzz.example`, password `local-test-only`. The live site has a different admin password, which is not in this repository.
 
 While changing code, run `npm run dev` for the server and `npm run dev:web` for the page. Both pick up changes as you save.
 
@@ -161,9 +165,9 @@ The demo match has the id `demo`. A ball looks like this:
 | `tests/` | Tests for the scoring, the API, replays, the simulator and the page's live feed |
 | `scripts/` | The load test, the AI check and the commentary warm-up |
 
-## Where AI was used
+## AI usage log
 
-**Building it.** This project is built with Claude Code (Claude Opus 5.5), which the contest allows. It has written the server (sign-up and roles, predictions, chat, the AI features), the page, the tests and these documents, following a plan I approved. AI review agents then tested the code for bugs, and the confirmed ones were fixed. Some of the tests came from those reviews.
+**Building it.** This project is built with Claude Code (Claude Opus 5.5, and 5.6 for the last setup files), which the contest allows. It has written the server (sign-up and roles, predictions, chat, the AI features), the page, the tests and these documents, following a plan I approved. AI review agents then tested the code for bugs, and the confirmed ones were fixed. Some of the tests came from those reviews.
 
 **In the app.** Claude (`claude-opus-5-5`, through Anthropic's SDK, in `server/ai/claude.ts`) does four jobs, and in each one our code checks its answer before anyone sees it:
 
