@@ -5,6 +5,12 @@ import { PromptedAi, RefusedToRead } from './jobs.ts';
 
 const API = 'https://generativelanguage.googleapis.com/v1beta/models';
 
+// Each model has its own free limit: 15 requests a minute and 500 a day (December 2026). Chat and
+// Ask, where a fan is waiting, use the one that answers in about half a second. Commentary and
+// summaries, where nobody waits, use the other, so they can't use up the chat's requests.
+const MODEL = 'gemini-3.5-flash-lite';
+const QUICK_MODEL = 'gemini-3.1-flash-lite';
+
 /**
  * Gemini can refuse to read a text by itself. That is off, because judging abusive messages is
  * the very job we give it. Google still refuses some texts whatever we set.
@@ -22,19 +28,20 @@ interface GeminiAnswer {
 
 export class GeminiAi extends PromptedAi {
   readonly #key: string;
-  readonly #model: string;
+  readonly #model: string | undefined;
   readonly #fetch: typeof fetch;
 
-  /** The tests pass in a fetch of their own. */
-  constructor(key: string, model = 'gemini-3.5-flash-lite', fetcher: typeof fetch = fetch) {
+  /** `model` is used for every job, in place of the two above. The tests pass in a fetch of their own. */
+  constructor(key: string, model?: string, fetcher: typeof fetch = fetch) {
     super();
     this.#key = key;
     this.#model = model;
     this.#fetch = fetcher;
   }
 
-  protected async ask<T>(system: string, user: string, schema: Record<string, unknown>, signal: AbortSignal): Promise<T> {
-    const response = await this.#fetch(`${API}/${this.#model}:generateContent`, {
+  protected async ask<T>(system: string, user: string, schema: Record<string, unknown>, signal: AbortSignal, quick = false): Promise<T> {
+    const model = this.#model ?? (quick ? QUICK_MODEL : MODEL);
+    const response = await this.#fetch(`${API}/${model}:generateContent`, {
       method: 'POST',
       // The key goes in a header, never in the address, because addresses end up in logs.
       headers: { 'content-type': 'application/json', 'x-goog-api-key': this.#key },

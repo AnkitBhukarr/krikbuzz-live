@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { describeBall, OVERS_PER_INNINGS, BALLS_PER_OVER, type Ball, type Delivery } from '../shared/cricket.ts';
 import type { AiGuard } from './ai/guard.ts';
-import { oneLine, problemWith } from './ai/checks.ts';
+import { oneLine, problemWith, withCapitals } from './ai/checks.ts';
 import type { Db } from './db.ts';
 import type { LiveMatch } from './liveMatch.ts';
 
@@ -54,6 +54,11 @@ export function factsOf(ball: Delivery) {
 /** The line our own code writes, when the AI is off, slow to start, failing, or wrong. */
 export function plainLine(ball: Ball): Line {
   return { seq: ball.seq, text: `${ball.bowler} to ${ball.striker}: ${describeBall(ball)}.`, source: 'plain' };
+}
+
+/** The line the AI wrote for a ball, as fans see it. */
+function aiLine(ball: Ball, text: string): Line {
+  return { seq: ball.seq, text: withCapitals(text, factsOf(ball)), source: 'ai' };
 }
 
 /** Where a ball's line is saved. The same facts, in any playing of the script, share it. */
@@ -111,7 +116,7 @@ export class Commentary {
     for (const row of rows) this.#written.set(row.key, row.text);
     for (const [index, ball] of balls.entries()) {
       const text = this.#written.get(keys[index]!);
-      this.#keep(ball, text ? { seq: ball.seq, text, source: 'ai' } : plainLine(ball));
+      this.#keep(ball, text ? aiLine(ball, text) : plainLine(ball));
     }
   }
 
@@ -226,7 +231,7 @@ export class Commentary {
       }
     }
     if (text !== undefined) this.#written.set(key, text);
-    this.#finish(ball, text ? { seq: ball.seq, text, source: 'ai' } : null);
+    this.#finish(ball, text ? aiLine(ball, text) : null);
   }
 
   /** Keep and send a ball's line: the AI's, or a plain one. */

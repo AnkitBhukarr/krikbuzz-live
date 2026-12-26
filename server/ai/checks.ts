@@ -97,6 +97,15 @@ function playersIn(value: unknown, into = new Set<string>()): Set<string> {
   return into;
 }
 
+/** The AI sometimes writes "akhil das". This gives the players and teams in the facts their capitals back. */
+export function withCapitals(text: string, facts: object): string {
+  const teams = TEAMS.map((team) => team.name).filter((team) => JSON.stringify(facts).includes(team));
+  for (const word of [...playersIn(facts), ...teams].flatMap((name) => name.split(' '))) {
+    text = text.replace(new RegExp(`\\b${word}\\b`, 'gi'), (found) => (found === found.toUpperCase() ? found : word));
+  }
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 /** Every word in the facts, in lower case: names, teams, "bowled", "wide". */
 function wordsIn(facts: object): Set<string> {
   return new Set(JSON.stringify(facts).toLowerCase().match(/\p{L}+/gu) ?? []);

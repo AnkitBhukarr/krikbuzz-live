@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { numbersIn, problemWith } from '../server/ai/checks.ts';
+import { numbersIn, problemWith, withCapitals } from '../server/ai/checks.ts';
 import { factsOf } from '../server/commentary.ts';
 import { SCRIPT_COUNT, scriptFor } from '../server/matchScript.ts';
 import { checkedSummary, inningsFacts, plainSummary } from '../server/summaries.ts';
@@ -270,4 +270,13 @@ test('a summary may give the score of a top batter who was out, which its facts 
       }
     }
   }
+});
+
+test('names the AI wrote in small letters get their capitals back, and nothing else changes', () => {
+  const [bowler, striker] = [SIX.bowler, SIX.striker];
+  const line = `${bowler.toLowerCase()} to ${striker.split(' ')[1]!.toLowerCase()}, and it is a huge six.`;
+  assert.equal(withCapitals(line, SIX), `${bowler} to ${striker.split(' ')[1]}, and it is a huge six.`);
+  assert.equal(withCapitals(`Runs for the ${SIX.battingTeam.toLowerCase()}!`, SIX), `Runs for the ${SIX.battingTeam}!`);
+  const right = `${striker} hits it hard. GONE, says ${bowler.toUpperCase()}!`;
+  assert.equal(withCapitals(right, SIX), right);
 });

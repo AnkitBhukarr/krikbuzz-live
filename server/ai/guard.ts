@@ -10,9 +10,10 @@ const TIMEOUT_MS: Record<Purpose, number> = { moderation: 8_000, commentary: 8_0
  * The most calls per day, for each purpose. The site is public until 31 January, so the use
  * must have a ceiling whatever visitors do: a free plan has a daily limit of its own, and a paid
  * one has a bill. Writing all the commentary ahead takes about 60 calls once, and after that
- * every line is reused. Past a limit, features use their fallback.
+ * every line is reused. Chat and Ask share one Gemini model's 500 free requests a day, and
+ * commentary and summaries share another's. Past a limit, features use their fallback.
  */
-const DAILY_CALLS: Record<Purpose, number> = { moderation: 1_000, commentary: 300, ahead: 100, ask: 300, summary: 50 };
+const DAILY_CALLS: Record<Purpose, number> = { moderation: 350, commentary: 300, ahead: 100, ask: 150, summary: 50 };
 
 /**
  * A ball comes every 2.5 seconds, so commentary alone could use up a free plan's calls for each

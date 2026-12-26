@@ -68,7 +68,7 @@ export class Chat {
     db: Db,
     ai: AiGuard,
     publish: (matchId: string, message: object) => void,
-    { perFan = 100, perNetwork = 300, syncMs = 10_000 } = {},
+    { perFan = 100, perNetwork = 200, syncMs = 10_000 } = {},
   ) {
     this.#db = db;
     this.#ai = ai;

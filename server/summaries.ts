@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { buildScorecard, formatOvers, inningsFinished, matchResult, plural, type Ball } from '../shared/cricket.ts';
 import type { AiGuard } from './ai/guard.ts';
-import { oneLine, problemWith } from './ai/checks.ts';
+import { oneLine, problemWith, withCapitals } from './ai/checks.ts';
 import type { Db } from './db.ts';
 import type { LiveMatch } from './liveMatch.ts';
 
@@ -106,6 +106,10 @@ export class Summaries {
       if (written) {
         await this.#db.query('INSERT INTO ai_texts (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING', [key, JSON.stringify(written)]);
       }
+    }
+    if (written) {
+      const { headline, highlights } = written;
+      written = { headline: withCapitals(headline, facts), highlights: highlights.map((highlight) => withCapitals(highlight, facts)) };
     }
     const summary: Summary = {
       matchId: match.id,

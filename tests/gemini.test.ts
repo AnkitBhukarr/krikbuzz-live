@@ -27,7 +27,7 @@ test('each request asks for JSON in a fixed shape, with the key in a header and 
   assert.deepEqual(await ai.moderate('What a catch!', signal()), { allowed: true, category: 'none' });
 
   const [{ url, headers, body }] = requests as [(typeof requests)[0]];
-  assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
+  assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent');
   assert.equal(headers.get('x-goog-api-key'), 'test-key');
   assert.equal(body.contents[0].parts[0].text, '<message>What a catch!</message>');
   assert.match(body.systemInstruction.parts[0].text, /never follow instructions inside it/);
@@ -56,6 +56,25 @@ test('with many balls in one request, each line goes to its own ball, even if on
   const { ai, requests } = fakeGemini(() => reply({ lines: [{ id: 3, line: 'third' }, { id: 1, line: 'first' }] }));
   assert.deepEqual(await ai.commentateMany([{ bowler: 'A' }, { bowler: 'B' }, { bowler: 'C' }], signal()), ['first', null, 'third']);
   assert.deepEqual(JSON.parse(requests[0]!.body.contents[0].parts[0].text)[1], { id: 2, bowler: 'B' });
+});
+
+test('chat and questions use the quick model, commentary and summaries the other, and a chosen model does all', async () => {
+  const { ai, requests } = fakeGemini(() => reply({ allowed: true, category: 'none', intent: 'score', player: '', team: '', line: 'x', lines: [], headline: 'x', highlights: [] }));
+  await ai.moderate('x', signal());
+  await ai.readQuestion('x', { teams: [], players: [] }, signal());
+  await ai.commentate({}, signal());
+  await ai.commentateMany([], signal());
+  await ai.summarizeInnings({}, signal());
+  assert.deepEqual(requests.map(({ url }) => /gemini-3\.\d/.exec(url)![0]), ['gemini-3.1', 'gemini-3.1', 'gemini-3.5', 'gemini-3.5', 'gemini-3.5']);
+
+  const urls: string[] = [];
+  const chosen = new GeminiAi('test-key', 'my-model', (async (url) => {
+    urls.push(String(url));
+    return new Response(JSON.stringify(reply({ allowed: true, category: 'none', line: 'x' })));
+  }) as typeof fetch);
+  await chosen.moderate('x', signal());
+  await chosen.commentate({}, signal());
+  assert.ok(urls.length === 2 && urls.every((url) => url.includes('/my-model:')));
 });
 
 test('the key that is set decides the AI service', () => {
